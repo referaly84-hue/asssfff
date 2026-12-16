@@ -936,10 +936,16 @@ async function weather(tm, date, time) {
     wcache.set(key, cached.text);
     return cached.text;
   }
-  const w = await __srvCtx.fetchRealMatchWeather(city, date, cleanTime);
-  if (!__srvCtx.db.dailyWeather) __srvCtx.db.dailyWeather = {};
-  __srvCtx.db.dailyWeather[dbKey] = w;
-  wcache.set(key, w.text);
-  return w.text;
+  try {
+    const w = await __srvCtx.fetchRealMatchWeather(city, date, cleanTime);
+    if (w && !w.isStatistical && w.text) {
+      if (!__srvCtx.db.dailyWeather) __srvCtx.db.dailyWeather = {};
+      __srvCtx.db.dailyWeather[dbKey] = w;
+      wcache.set(key, w.text);
+      return w.text;
+    }
+  } catch {
+  }
+  return "";
 }
 }

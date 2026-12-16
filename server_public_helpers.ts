@@ -1117,7 +1117,7 @@ function summarizePlayersSeasonStatsSync(pids: Iterable<string>, targetSeason?: 
           : (mObj ? __srvCtx.computeMatchRatings(mObj, f, __srvCtx.sideDisplayName(f, "home"), __srvCtx.sideDisplayName(f, "away")) : []);
         for (const r of ratingsArr) {
           const rPid = r?.playerId || r?.id;
-          if (rPid && Number.isFinite(Number(r.rating))) {
+          if (rPid && r.rating != null && r.rating !== "" && Number.isFinite(Number(r.rating)) && Number(r.rating) > 0) {
             ratingsByPid.set(String(rPid), +Number(r.rating).toFixed(2));
           }
         }
@@ -1484,7 +1484,7 @@ async function getTeamStats(teamId, query, includePortrait = false, viewerMe: an
     const ratingsByPid = new Map<string, number>();
     for (const r of ratingsArr) {
       const rPid = r?.playerId || r?.id;
-      if (rPid && Number.isFinite(Number(r.rating))) {
+      if (rPid && r.rating != null && r.rating !== "" && Number.isFinite(Number(r.rating)) && Number(r.rating) > 0) {
         ratingsByPid.set(rPid, Number(r.rating));
       }
     }
@@ -1939,7 +1939,7 @@ function getNationalPlayerSeasonStatsMap(): Map<string, any> {
     const ratingByPid = new Map<string, number>();
     for (const r of ratingsArr) {
       const rPid = r?.playerId || r?.id;
-      const val = Number(r?.rating);
+      const val = r?.rating != null && r?.rating !== "" ? Number(r.rating) : NaN;
       if (rPid && Number.isFinite(val) && val > 0) {
         ratingByPid.set(String(rPid), val);
       }

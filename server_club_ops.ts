@@ -9,6 +9,7 @@ export function registerClubOpsModule(app: Express, __srvCtx: any) {
     cancelStaffOffersFor: { enumerable: true, configurable: true, get: () => cancelStaffOffersFor },
     coachRequestView: { enumerable: true, configurable: true, get: () => coachRequestView },
     customRolesOf: { enumerable: true, configurable: true, get: () => customRolesOf },
+    enrichAiClubsLineupsAndTactics: { enumerable: true, configurable: true, get: () => enrichAiClubsLineupsAndTactics },
     ensureApprovedFriendlyFixtures: { enumerable: true, configurable: true, get: () => ensureApprovedFriendlyFixtures },
     ensureRussiaNationalSquadForSim: { enumerable: true, configurable: true, get: () => ensureRussiaNationalSquadForSim },
     evaluatePositionFit: { enumerable: true, configurable: true, get: () => evaluatePositionFit },
@@ -456,7 +457,7 @@ function ensureRussiaNationalSquadForSim(ntType: "main" | "u21") {
   const selectBest = (candidatesPool: any[], limit: number) => {
     const scored = candidatesPool
       .map((p) => ({ p, st: __srvCtx.getPlayerNationalStats(p) }))
-      .sort((a, b) => ((b.st.avgRating || 6.5) * 10 + (b.st.goals || 0) * 2 + (b.st.matches || 0)) - ((a.st.avgRating || 6.5) * 10 + (a.st.goals || 0) * 2 + (a.st.matches || 0)));
+      .sort((a, b) => ((b.st.avgRating || 0) * 10 + (b.st.goals || 0) * 2 + (b.st.matches || 0)) - ((a.st.avgRating || 0) * 10 + (a.st.goals || 0) * 2 + (a.st.matches || 0)));
     const chosen: string[] = [];
     const have = new Set<string>();
     const quotas = [
@@ -939,262 +940,26 @@ function fixLineup(L, tid, f, allowLoan = false, excludePids?: Set<string>) {
     byAdmin: !!L.byAdmin
   };
 }
-function buildSmartAiBaselineLineup(f: any, tid: string, side?: "home" | "away", excludePids?: Set<string>) {
-  const intra = isIntraSquad(f);
-  const ownSq = intra ? intraSquadClubPlayers(tid) : __srvCtx.squadOf(tid);
-  const availPool = ownSq.filter((p) => p && __srvCtx.isAvail(p, f.date, f.comp, tid) && !__srvCtx.loanBusyWith(p.id, f.date, tid) && !(excludePids && excludePids.has(p.id)));
-  const coach = __srvCtx.getCoachForTeam(tid);
-  let fatCalc: any = null;
-  try {
-    if (f?.date) fatCalc = __srvCtx.computePlayerFatigue(tid, f);
-  } catch {
-  }
-  const energyOf = (pid: string) => {
-    const en = fatCalc ? Number(fatCalc.forPlayer(pid)?.energy) : 100;
-    return Number.isFinite(en) ? en : 100;
-  };
-  const basePlayerScore = (p: any) => {
-    const mv = Number(p?.marketValue || 0);
-    const mvMln = mv >= 1000 ? mv / 1e6 : mv;
-    const rat = Number(p?.avgRating || (Number(p?.rating) > 0 && Number(p?.rating) <= 10.5 ? p.rating : 0));
-    return 70 + Math.min(8, Math.log10(1 + Math.max(0, mvMln)) * 4.5) + (Number(p?.matches) || 0) * 0.25 + (Number(p?.goals) || 0) * 0.8 + (Number(p?.assists) || 0) * 0.6 + (rat > 0 ? (rat - 6.5) * 3.5 : 0);
-  };
-  const selScoreOf = (p: any) => {
-    const en = energyOf(p.id);
-    const fatPen = en < 52 ? -14 : en < 66 ? -7 : en < 78 ? -2 : 0;
-    return basePlayerScore(p) + fatPen;
-  };
-  const limit = __srvCtx.getFixtureLegionLimit(f, tid);
-  const legMax = limit?.onPitch ?? 99;
-  const sideResolved: "home" | "away" = side || (f?.away === tid ? "away" : "home");
-  const oppId = sideResolved === "home" ? f?.away : f?.home;
-  const oppTeam = oppId ? __srvCtx.team(oppId) : null;
-  const myTeam = __srvCtx.team(tid);
-  const myPow = __srvCtx.getTeamPowerScore(tid);
-  const oppPow = oppId ? __srvCtx.getTeamPowerScore(oppId) : myPow;
-  const powDiff = myPow - oppPow;
-
-  const candList = [
-    coach?.favoriteFormation,
-    "4-2-3-1",
-    "4-3-3",
-    "4-4-2",
-    "3-5-2",
-    "5-3-2",
-    "3-4-3",
-    "4-1-4-1"
-  ].filter((x, i, a) => x && /^\d+(?:-\d+){1,3}$/.test(String(x)) && a.indexOf(x) === i) as string[];
-
-  const pickForFormation = (fm: string) => {
-    const slots = formationSlots(fm);
-    const used = new Set<string>();
-    const chosen: Array<{ slotIdx: number; slotPos: string; p: any; fit: any; score: number }> = [];
-    let legCnt = 0;
-
-    // Order slots: GK first, then specialized flank/specialist roles before multi-slot center roles
-    // so e.g. ПЗ/ЛЗ are filled before ЦЗ steals them and pushes a ЦЗ onto ПЗ.
-    const slotPriority = (sp: string) => {
-      if (sp === "ВР") return 0;
-      if (sp === "ЛЗ" || sp === "ПЗ" || sp === "ЛВ" || sp === "ПВ" || sp === "ЛП" || sp === "ПП") return 1;
-      if (sp === "ОП" || sp === "АП") return 2;
-      return 3;
-    };
-    const slotOrder = slots.map((slotPos, slotIdx) => ({ slotPos, slotIdx }))
-      .sort((a, b) => slotPriority(a.slotPos) - slotPriority(b.slotPos) || a.slotIdx - b.slotIdx);
-
-    for (const { slotIdx, slotPos } of slotOrder) {
-      let bestP: any = null;
-      let bestFit: any = null;
-      let bestVal = -Infinity;
-      for (const p of availPool) {
-        if (used.has(p.id)) continue;
-        if (slotPos !== "ВР" && p.pos === "ВР") continue;
-        if (__srvCtx.isLegionnaire(p) && legCnt >= legMax) continue;
-        const fit = evaluatePositionFit(p, slotPos);
-        const val = selScoreOf(p) - fit.cost * 11;
-        if (val > bestVal) {
-          bestVal = val;
-          bestP = p;
-          bestFit = fit;
-        }
-      }
-      if (!bestP) {
-        for (const p of availPool) {
-          if (used.has(p.id)) continue;
-          if (__srvCtx.isLegionnaire(p) && legCnt >= legMax) continue;
-          const fit = evaluatePositionFit(p, slotPos);
-          const val = selScoreOf(p) - fit.cost * 11;
-          if (val > bestVal) {
-            bestVal = val;
-            bestP = p;
-            bestFit = fit;
-          }
-        }
-      }
-      if (bestP) {
-        used.add(bestP.id);
-        if (__srvCtx.isLegionnaire(bestP)) legCnt++;
-        chosen.push({ slotIdx, slotPos, p: bestP, fit: bestFit, score: bestVal });
-      }
-    }
-    chosen.sort((a, b) => a.slotIdx - b.slotIdx);
-    const chosenIds = chosen.map((c) => c.p.id);
-    const optimalAssign = assignFormationSlots(fm, chosenIds);
-    const finalEntries = optimalAssign.entries.length === chosenIds.length
-      ? optimalAssign.entries.map((e: any) => ({
-          slotPos: e.slotPos,
-          pid: e.pid,
-          p: __srvCtx.player(e.pid) || chosen.find((c) => c.p.id === e.pid)?.p,
-          fit: e.fit
-        }))
-      : chosen.map((c) => ({ slotPos: c.slotPos, pid: c.p.id, p: c.p, fit: c.fit }));
-    const baseSum = finalEntries.reduce((acc, c) => acc + selScoreOf(c.p) - (c.fit?.cost || 0) * 11, 0);
-    const favBonus = fm === coach?.favoriteFormation ? 8 : 0;
-    const isDefFm = /^5-|^4-5-|^4-1-4-1|^4-2-3-1/.test(fm);
-    const isAttFm = /^4-3-3|^3-4-3|^4-2-3-1/.test(fm);
-    const styleBonus =
-      (powDiff <= -4 && isDefFm ? 4 : 0) +
-      (powDiff >= 4 && isAttFm ? 4 : 0) +
-      (coach?.style === "defense" || coach?.style === "counter" ? (isDefFm ? 4 : 0) : 0) +
-      (coach?.style === "attack" || coach?.style === "press" ? (isAttFm ? 4 : 0) : 0);
-    return {
-      formation: fm,
-      totalScore: baseSum + favBonus + styleBonus,
-      starters: finalEntries.map((c) => c.pid),
-      slots: finalEntries.map((c) => ({ slot: c.slotPos, pid: c.pid }))
-    };
-  };
-
-  let bestPlan = pickForFormation(candList[0] || "4-3-3");
-  for (const fm of candList.slice(1)) {
-    const cur = pickForFormation(fm);
-    if (cur.totalScore > bestPlan.totalScore) bestPlan = cur;
-  }
-
-  const starterSet = new Set(bestPlan.starters);
-  const subRules = __srvCtx.resolveMatchSubRules(f);
-  const remaining = availPool.filter((p) => !starterSet.has(p.id)).sort((a, b) => selScoreOf(b) - selScoreOf(a));
-  const benchPids: string[] = [];
-  const subGk = remaining.find((p) => p.pos === "ВР" || __srvCtx.playerPositions(p).includes("ВР"));
-  if (subGk) benchPids.push(subGk.id);
-  for (const grp of ["def", "mid", "fwd"]) {
-    const cand = remaining.find((p) => !benchPids.includes(p.id) && p.pos !== "ВР" && __srvCtx.GROUP[p.pos] === grp);
-    if (cand && benchPids.length < subRules.autoBench) benchPids.push(cand.id);
-  }
-  for (const p of remaining) {
-    if (benchPids.length >= subRules.autoBench) break;
-    if (!benchPids.includes(p.id)) benchPids.push(p.id);
-  }
-
-  // Assign captain & set-piece specialists smartly among starters
-  const starterObjs = bestPlan.starters.map(__srvCtx.player).filter(Boolean);
-  const starterLegCount = starterObjs.filter(__srvCtx.isLegionnaire).length;
-  const pickRole = (preds: Array<(p: any) => boolean>, scoreFn?: (p: any) => number) => {
-    for (const pred of preds) {
-      const cands = starterObjs.filter(pred).sort((a, b) => (scoreFn ? scoreFn(b) - scoreFn(a) : basePlayerScore(b) - basePlayerScore(a)));
-      if (cands.length) return cands[0].id;
-    }
-    return starterObjs[0]?.id || "";
-  };
-  const roles = {
-    captain: pickRole(
-      [(p) => p.pos !== "ВР", () => true],
-      (p) => basePlayerScore(p) + (__srvCtx.age(p.born) >= 27 ? 6 : __srvCtx.age(p.born) >= 24 ? 2 : 0)
-    ),
-    penalty: pickRole([(p) => ["ЦФ", "АП", "ЛВ", "ПВ"].includes(p.pos), (p) => __srvCtx.GROUP[p.pos] === "mid", (p) => p.pos !== "ВР"]),
-    freekickNear: pickRole([(p) => ["АП", "ЦП", "ЛВ", "ПВ"].includes(p.pos), (p) => __srvCtx.GROUP[p.pos] !== "gk"]),
-    freekickFar: pickRole([(p) => ["ОП", "ЦП", "АП", "ЦЗ"].includes(p.pos), (p) => p.pos !== "ВР"]),
-    freekickRight: pickRole([(p) => ["ПВ", "ПП", "ПЗ", "АП", "ЦП"].includes(p.pos), (p) => p.pos !== "ВР"]),
-    freekickLeft: pickRole([(p) => ["ЛВ", "ЛП", "ЛЗ", "АП", "ЦП"].includes(p.pos), (p) => p.pos !== "ВР"]),
-    cornerRight: pickRole([(p) => ["ПВ", "ПП", "АП", "ЦП", "ПЗ"].includes(p.pos), (p) => p.pos !== "ВР"]),
-    cornerLeft: pickRole([(p) => ["ЛВ", "ЛП", "АП", "ЦП", "ЛЗ"].includes(p.pos), (p) => p.pos !== "ВР"])
-  };
-
-  // Smart planned substitutions respecting legionnaire limit & positions
-  const totalMin = __srvCtx.resolveMatchFormat(f).totalMinutes || 90;
-  const subMinutes = totalMin >= 80 ? [62, 74, 83] : [Math.round(totalMin * 0.65), Math.round(totalMin * 0.8)];
-  const plannedSubs: any[] = [];
-  const usedOut = new Set<string>();
-  const usedIn = new Set<string>();
-  let projectedLegs = starterLegCount;
-  const outfieldStartersTired = starterObjs
-    .filter((p) => p.pos !== "ВР")
-    .sort((a, b) => energyOf(a.id) - energyOf(b.id) || basePlayerScore(a) - basePlayerScore(b));
-  const benchOutfield = benchPids.map(__srvCtx.player).filter((p) => p && p.pos !== "ВР").sort((a, b) => selScoreOf(b) - selScoreOf(a));
-  for (let i = 0; i < Math.min(subMinutes.length, subRules.maxSubs, 3); i++) {
-    const outP = outfieldStartersTired.find((p) => !usedOut.has(p.id));
-    if (!outP) break;
-    const outGrp = __srvCtx.GROUP[outP.pos] || "mid";
-    const inP = benchOutfield.find((bp) => {
-      if (usedIn.has(bp.id)) return false;
-      const nextLegs = projectedLegs + (__srvCtx.isLegionnaire(bp) ? 1 : 0) - (__srvCtx.isLegionnaire(outP) ? 1 : 0);
-      if (nextLegs > legMax) return false;
-      return (__srvCtx.GROUP[bp.pos] || "mid") === outGrp;
-    }) || benchOutfield.find((bp) => {
-      if (usedIn.has(bp.id)) return false;
-      const nextLegs = projectedLegs + (__srvCtx.isLegionnaire(bp) ? 1 : 0) - (__srvCtx.isLegionnaire(outP) ? 1 : 0);
-      return nextLegs <= legMax;
-    });
-    if (!inP) break;
-    usedOut.add(outP.id);
-    usedIn.add(inP.id);
-    projectedLegs = projectedLegs + (__srvCtx.isLegionnaire(inP) ? 1 : 0) - (__srvCtx.isLegionnaire(outP) ? 1 : 0);
-    plannedSubs.push({
-      minute: __srvCtx.clamp(subMinutes[i], 46, Math.max(50, totalMin - 3)),
-      outPid: outP.id,
-      inPid: inP.id,
-      condition: i === 2 && powDiff < 0 ? "losing" : "any"
-    });
-  }
-
-  // Contextual tactics, speech, training
-  const oppLabel = oppTeam?.name || "соперника";
-  const venueHint = sideResolved === "home" ? "на домашнем поле при поддержке трибун" : "в выездной встрече";
-  const styleKey = String(coach?.style || "possession");
-  const tacticalPlan = powDiff >= 4
-    ? `Схема ${bestPlan.formation} с высоким контролем мяча и давлением с первых минут ${venueHint}. Ставка на фланговые перегрузы, быстрые комбинации в полуфлангах и плотный контрпрессинг при потере против «${oppLabel}».`
-    : powDiff <= -4
-      ? `Компактный средний/низкий блок в ${bestPlan.formation} с надёжной страховкой зон между линиями. Терпеливая оборона, плотность в центре и мгновенные вертикальные контратаки за спину защитникам «${oppLabel}».`
-      : styleKey === "attack" || styleKey === "press"
-        ? `Активный футбол по схеме ${bestPlan.formation}: высокий прессинг на чужой трети, агрессивный отбор после потерь и регулярные подключения крайних игроков против «${oppLabel}».`
-        : styleKey === "defense" || styleKey === "counter"
-          ? `Дисциплинированная структура ${bestPlan.formation}: чёткая подстраховка флангов, минимум свободного пространства перед штрафной и быстрый выход через центр и края.`
-          : `Сбалансированная расстановка ${bestPlan.formation} (${coach?.styleTitle || "гибкий контроль темпа"}): контроль ритма в центре поля, выверенный баланс атаки и обороны и акцент на стандарты.`;
-
-  const capObj = roles.captain ? __srvCtx.player(roles.captain) : null;
-  const coachSpeech = coach?.name && !String(coach.id || "").startsWith("none_")
-    ? `${coach.name} в раздевалке перед «${oppLabel}»: «Играем дисциплинированно от первой до последней минуты, поддерживаем друг друга на каждом участке поля${capObj ? `, слушаем ${capObj.name}` : ""} и используем свои моменты на максимум!»`
-    : `Перед матчем с «${oppLabel}» штаб призвал команду к максимальной концентрации, компактности без мяча и смелости в завершающей трети поля.`;
-
-  const trainingPlan = powDiff <= -3
-    ? "Предыгровой цикл: отработка выхода из-под прессинга, компактность обороны в схеме " + bestPlan.formation + " и розыгрыши стандартных положений."
-    : "Предыгровой цикл: наигрывание атакующих треугольников в схеме " + bestPlan.formation + ", быстрый переход после отбора и завершение фланговых атак.";
-
-  return {
-    formation: bestPlan.formation,
-    starters: bestPlan.starters,
-    bench: benchPids,
-    slots: bestPlan.slots,
-    roles,
-    plannedSubs,
-    tactics: tacticalPlan,
-    speech: coachSpeech,
-    training: trainingPlan,
-    aiGenerated: true
-  };
-}
 async function enrichAiClubsLineupsAndTactics(ctx: any, f: any) {
-  if (!ctx || !f || isIntraSquad(f) || __srvCtx.isLightFx(f)) return;
-  if (!__srvCtx.provList().length || !__srvCtx.aiCtx.getStore()?.ai || __srvCtx.areAllProvidersAuthBlocked()) return;
+  if (!ctx || !f || isIntraSquad(f)) return;
   const targetSides: Array<"home" | "away"> = [];
   for (const s of ["home", "away"] as const) {
     const tid = f[s];
-    if (!tid || __srvCtx.ntTypeOfTid(tid)) continue;
+    if (!tid) continue;
     if (__srvCtx.isClubOwned(tid)) continue;
     const hasManual = Boolean(__srvCtx.db.lineups?.[__srvCtx.lineupKey(f, tid, s)]);
-    if (!hasManual) targetSides.push(s);
+    if (!hasManual) {
+      const ownSq = __srvCtx.squadOf(tid).filter((p) => p && __srvCtx.isAvail(p, f.date, f.comp, tid) && !__srvCtx.loanBusyWith(p.id, f.date, tid));
+      if (ownSq.length > 0) targetSides.push(s);
+    }
   }
   if (!targetSides.length) return;
+  if (!__srvCtx.provList().length || __srvCtx.areAllProvidersAuthBlocked()) {
+    throw Object.assign(
+      new Error("ИИ сейчас недоступен: невозможно сформировать стартовый состав и тактику для клуба без владельца."),
+      { status: 503 }
+    );
+  }
 
   const sideSections: string[] = [];
   for (const s of targetSides) {
@@ -1204,7 +969,6 @@ async function enrichAiClubsLineupsAndTactics(ctx: any, f: any) {
     const ownSq = __srvCtx.squadOf(tid).filter((p) => p && __srvCtx.isAvail(p, f.date, f.comp, tid) && !__srvCtx.loanBusyWith(p.id, f.date, tid));
     const fatCalc = __srvCtx.computePlayerFatigue(tid, f);
     const lim = __srvCtx.getFixtureLegionLimit(f, tid);
-    const baseL = ctx.lineup[s] || {};
     const listText = ownSq.slice(0, 28).map((p) => {
       const en = Math.round(fatCalc.forPlayer(p.id)?.energy ?? 100);
       const leg = __srvCtx.isLegionnaire(p) ? ", ЛЕГ" : "";
@@ -1216,13 +980,13 @@ async function enrichAiClubsLineupsAndTactics(ctx: any, f: any) {
 `СТОРОНА "${s}" — Клуб «${ctx.sides[s].name}» (${s === "home" ? "Дома" : "В гостях"} против «${ctx.sides[oppSide].name}»)
 Турнир: ${ctx.comp} · ${ctx.roundLabel || ""} · Таблица: ${ctx.tableStandings?.[s] || "нет"} (соперник: ${ctx.tableStandings?.[oppSide] || "нет"})
 Тренер: ${coach?.name || "Штаб"}${coach?.styleTitle || coach?.style ? `, стиль: ${coach.styleTitle || coach.style}` : ""}${coach?.favoriteFormation ? `, любимая схема: ${coach.favoriteFormation}` : ""}
-Базовая авто-схема: ${baseL.formation || "4-3-3"}, лимит легионеров на поле: ${lim?.onPitch ?? "без лимита"}, максимум замен: ${ctx.subRules?.maxSubs ?? 5}
+Лимит легионеров на поле: ${lim?.onPitch ?? "без лимита"}, максимум замен: ${ctx.subRules?.maxSubs ?? 5}
 Доступные игроки (ID|Имя|Позиции|Статистика/Профиль|Энергия):
 ${listText}`
     );
   }
 
-  const sys = `Ты — главный тренер и тактический аналитик футбольного клуба. Выбери оптимальный стартовый состав (11 игроков с 1 вратарём), скамейку запасных, схему, капитана и исполнителей стандартов, плановые замены и детальные тактические установки на матч для указанных команд без владельца. Строго используй ТОЛЬКО переданные ID игроков и соблюдай лимит легионеров и усталость (игроков с низкой энергией лучше беречь или менять во 2-м тайме). Верни ТОЛЬКО валидный JSON.`;
+  const sys = `Ты — главный тренер и тактический аналитик футбольного клуба. Выбери оптимальный стартовый состав (11 игроков с 1 вратарём на реальных позициях), скамейку запасных, схему, капитана и исполнителей стандартов, плановые замены и детальные тактические установки на матч для указанных команд без владельца. Строго используй ТОЛЬКО переданные ID игроков и соблюдай лимит легионеров и усталость (игроков с низкой энергией лучше беречь или менять во 2-м тайме). Верни ТОЛЬКО валидный JSON.`;
   const user = `${sideSections.join("\n\n---\n\n")}
 
 Верни JSON с ключами только для запрошенных сторон (${targetSides.join(", ")}):
@@ -1240,36 +1004,56 @@ ${targetSides.map((s) => `  "${s}": {
 }`;
 
   try {
-    const raw: any = await __srvCtx.llmJSON(sys, user, { json: true, task: "ai_club_tactics", temp: 0.55, max: 3500 });
-    if (!raw || typeof raw !== "object") return;
+    const raw: any = await __srvCtx.aiCtx.run({ ai: true, calls: 0, cap: 2 }, async () =>
+      __srvCtx.llmJSON(sys, user, { json: true, task: "ai_club_tactics", temp: 0.55, max: 3500 })
+    );
+    if (!raw || typeof raw !== "object") {
+      throw Object.assign(new Error("ИИ не вернул JSON с составами команд без владельца."), { status: 503 });
+    }
     for (const s of targetSides) {
       const gen = raw[s];
-      if (!gen || typeof gen !== "object") continue;
+      if (!gen || typeof gen !== "object") {
+        throw Object.assign(new Error(`ИИ не вернул состав и тактику для «${ctx.sides[s].name}».`), { status: 503 });
+      }
       const tid = f[s];
-      const baseL = ctx.lineup[s] || {};
       const candFm = String(gen.formation || "").trim()
         ? normalizeFormationStr(gen.formation)
-        : (baseL.formation || "4-3-3");
-      const ownIds = new Set(__srvCtx.squadOf(tid).filter((p) => p && __srvCtx.isAvail(p, f.date, f.comp, tid)).map((p) => p.id));
+        : "4-3-3";
+      const ownIds = new Set(
+        __srvCtx.squadOf(tid).filter((p) => p && __srvCtx.isAvail(p, f.date, f.comp, tid) && !__srvCtx.loanBusyWith(p.id, f.date, tid)).map((p) => p.id)
+      );
       const llmStarters = Array.isArray(gen.starterIds)
         ? [...new Set(gen.starterIds.map((x: any) => String(x || "").trim()).filter((id: string) => ownIds.has(id)))]
         : [];
+      const minRequired = Math.min(11, ownIds.size);
+      if (llmStarters.length < minRequired) {
+        throw Object.assign(
+          new Error(`ИИ выбрал недостаточно допустимых игроков основы (${llmStarters.length}/${minRequired}) для «${ctx.sides[s].name}».`),
+          { status: 503 }
+        );
+      }
       const llmBench = Array.isArray(gen.benchIds)
         ? [...new Set(gen.benchIds.map((x: any) => String(x || "").trim()).filter((id: string) => ownIds.has(id) && !llmStarters.includes(id)))]
         : [];
       const mergedInput = {
         formation: candFm,
-        starters: llmStarters.length >= 9 ? llmStarters : (baseL.starters || []),
-        bench: llmBench.length >= 3 ? llmBench : (baseL.bench || []),
-        roles: gen.roles && typeof gen.roles === "object" ? { ...(baseL.roles || {}), ...gen.roles } : (baseL.roles || {}),
-        plannedSubs: Array.isArray(gen.plannedSubs) && gen.plannedSubs.length ? gen.plannedSubs : (baseL.plannedSubs || []),
-        tactics: String(gen.tactics || "").trim() || baseL.tactics || "",
-        speech: String(gen.speech || "").trim() || baseL.speech || "",
-        training: String(gen.training || "").trim() || baseL.training || ""
+        starters: llmStarters,
+        bench: llmBench,
+        roles: gen.roles && typeof gen.roles === "object" ? gen.roles : {},
+        plannedSubs: Array.isArray(gen.plannedSubs) ? gen.plannedSubs : [],
+        tactics: String(gen.tactics || "").trim(),
+        speech: String(gen.speech || "").trim(),
+        training: String(gen.training || "").trim()
       };
       const fixed: any = fixLineup(mergedInput, tid, f, false);
       fixed.aiGenerated = true;
       fixed.submitted = false;
+      __srvCtx.db.lineups[__srvCtx.lineupKey(f, tid, s)] = {
+        ...fixed,
+        aiGenerated: true,
+        submitted: false,
+        at: Date.now()
+      };
       ctx.lineup[s] = fixed;
       ctx.roles[s] = fixed.roles || {};
       for (const pid of [...(fixed.starters || []), ...(fixed.bench || [])]) {
@@ -1302,19 +1086,37 @@ ${targetSides.map((s) => `  "${s}": {
       }
       ctx.matchBonuses[s] = __srvCtx.buildMatchBonusImpact(__srvCtx.getBonusesCtx(), f, tid, fixed);
     }
+    __srvCtx.save();
   } catch (err: any) {
-    console.warn("[ai_club_tactics] fallback to smart deterministic baseline:", err?.message || err);
+    if (err?.status) throw err;
+    throw Object.assign(
+      new Error(`ИИ не смог сформировать состав и тактику для клуба без владельца: ${err?.message || err}`),
+      { status: 503 }
+    );
   }
 }
 function getLineup(f, tid, side?: "home" | "away", excludePids?: Set<string>) {
   const k = __srvCtx.lineupKey(f, tid, side);
   const own = __srvCtx.db.lineups[k];
   if (own) {
-    return { ...fixLineup(own, tid, f, true, excludePids), submitted: true, aiGenerated: !!own.aiGenerated, byAdmin: !!own.byAdmin };
+    return { ...fixLineup(own, tid, f, true, excludePids), submitted: own.aiGenerated ? !!own.submitted : true, aiGenerated: !!own.aiGenerated, byAdmin: !!own.byAdmin };
   }
   if (!__srvCtx.isClubOwned(tid) && f && f.id) {
-    const aiBase = buildSmartAiBaselineLineup(f, tid, side, excludePids);
-    return { ...fixLineup(aiBase, tid, f, false, excludePids), submitted: false, aiGenerated: true, byAdmin: false };
+    return {
+      formation: __srvCtx.getCoachForTeam(tid)?.favoriteFormation || "4-3-3",
+      starters: [],
+      bench: [],
+      slots: [],
+      roles: {},
+      plannedSubs: [],
+      tactics: "",
+      speech: "",
+      training: "",
+      submitted: false,
+      aiGenerated: false,
+      byAdmin: false,
+      pendingAiLineup: true
+    };
   }
   const base = (isIntraSquad(f) && side === "away")
     ? { formation: __srvCtx.db.tactics[tid]?.formation || "4-3-3", starters: [], bench: [], tactics: "", speech: "", training: "", plannedSubs: [] }

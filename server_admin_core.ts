@@ -1147,32 +1147,6 @@ function computeRefereeMatchEval(f, events = [], matchObj: any = null, storedHis
       }).length
     : (Number(storedHist?.varOverturns) || 0);
   const tierInfo = __srvCtx.classifyMatchTier(f);
-  const baseGrade = tierInfo.tier === "top" ? 7.8 : tierInfo.tier === "weak" ? 7.4 : 7.6;
-
-  let controlDelta = 0;
-  if (yc >= 9 || fouls >= 42) controlDelta = -0.5;
-  else if (yc >= 7 || fouls >= 35) controlDelta = -0.25;
-  else if (yc <= 4 && fouls <= 26) controlDelta = 0.25;
-  else controlDelta = 0.1;
-
-  let varDelta = 0;
-  if (varOverturns > 0) {
-    varDelta = -Math.min(1.0, +(varOverturns * 0.4).toFixed(2));
-  } else if (varChecks > 0 && refErr === 0) {
-    varDelta = 0.1;
-  }
-
-  let keyDecisionBonus = 0;
-  if ((rc > 0 || pen > 0) && refErr === 0 && varOverturns === 0) {
-    keyDecisionBonus += 0.25;
-  }
-
-  let errorDelta = 0;
-  if (refErr > 0) errorDelta -= refErr * 1.45;
-  errorDelta = +Math.max(-4.5, errorDelta).toFixed(2);
-
-  const objMatchRating = +__srvCtx.clamp(baseGrade + controlDelta + keyDecisionBonus + varDelta + errorDelta, 2.0, 10.0).toFixed(2);
-
   const rawAiEval = matchObj?.refereeReport || f?.refereeReport || storedHist?.aiEval || null;
   let aiEval: { rating: number; summary: string } | null = null;
   if (rawAiEval && typeof rawAiEval === "object") {
@@ -1185,16 +1159,15 @@ function computeRefereeMatchEval(f, events = [], matchObj: any = null, storedHis
     }
   }
 
-  const evalSource: "ai" | "fallback" = aiEval ? "ai" : "fallback";
-  const matchRating = aiEval ? aiEval.rating : objMatchRating;
-  const aiAdjustment = aiEval ? +(matchRating - objMatchRating).toFixed(2) : 0;
+  const evalSource: "ai" | "pending" = aiEval ? "ai" : "pending";
+  const matchRating: number | null = aiEval ? aiEval.rating : null;
 
   return {
     yc, rc, pen, fouls, refErr, varChecks, varOverturns,
-    tierInfo, baseGrade, controlDelta, keyDecisionBonus, varDelta, errorDelta,
-    objMatchRating, aiEval, aiAdjustment, matchRating, evalSource,
-    disciplineDelta: controlDelta,
-    topBonus: keyDecisionBonus
+    tierInfo, baseGrade: null, controlDelta: 0, keyDecisionBonus: 0, varDelta: 0, errorDelta: 0,
+    objMatchRating: null, aiEval, aiAdjustment: 0, matchRating, evalSource,
+    disciplineDelta: 0,
+    topBonus: 0
   };
 }
 function reconcileRefereeStats() {
@@ -1232,9 +1205,9 @@ function reconcileRefereeStats() {
     r.ratingHistory = [];
     r.varRatingHistory = [];
   }
-  const asstAcc = new Map<string, { matches: number; sumRating: number }>();
+  const asstAcc = new Map<string, { matches: number; ratedMatches: number; sumRating: number }>();
   for (const a of __srvCtx.db.assistants || []) {
-    asstAcc.set(a.id, { matches: 0, sumRating: 0 });
+    asstAcc.set(a.id, { matches: 0, ratedMatches: 0, sumRating: 0 });
   }
   const doneFixtures = [...__srvCtx.db.fixtures || []]
     .filter((f) => f && f.status === "done" && !f.tech)
@@ -1367,15 +1340,16 @@ function reconcileRefereeStats() {
     }
 
     if (Array.isArray(f.assistants) && Array.isArray(__srvCtx.db.assistants)) {
-      const hasVarOffsideOverturn = evs.some((e: any) => e.type === "offside" && e.disallowedGoal);
       const aiAsstGrade = __srvCtx.clampJudgeScore2to10(mObj?.assistantsReport?.rating ?? f?.assistantsReport?.rating);
-      const asstMatchGrade = aiAsstGrade !== null ? aiAsstGrade : (hasVarOffsideOverturn ? 6.8 : 7.5);
       for (const aname of f.assistants) {
         const a = __srvCtx.db.assistants.find((x: any) => x.name === aname);
         if (a) {
-          const acc = asstAcc.get(a.id) || { matches: 0, sumRating: 0 };
+          const acc = asstAcc.get(a.id) || { matches: 0, ratedMatches: 0, sumRating: 0 };
           acc.matches++;
-          acc.sumRating += asstMatchGrade;
+          if (aiAsstGrade !== null) {
+            acc.ratedMatches++;
+            acc.sumRating += aiAsstGrade;
+          }
           asstAcc.set(a.id, acc);
         }
       }
@@ -1383,16 +1357,18 @@ function reconcileRefereeStats() {
   }
 
   for (const r of refs) {
-    if (r.matches > 0) {
-      const sum = r.ratingHistory.reduce((s: number, h: any) => s + Number(h.matchRating || 0), 0);
-      r.rating = +(sum / r.matches).toFixed(2);
+    const ratedHead = r.ratingHistory.filter((h: any) => h.evalSource === "ai" && h.matchRating != null && Number(h.matchRating) > 0);
+    if (ratedHead.length > 0) {
+      const sum = ratedHead.reduce((s: number, h: any) => s + Number(h.matchRating), 0);
+      r.rating = +(sum / ratedHead.length).toFixed(2);
       delete r.manualRating;
     } else if (!r.manualRating) {
       r.rating = 0;
     }
-    if (r.varRatingHistory.length > 0) {
-      const vSum = r.varRatingHistory.reduce((s: number, h: any) => s + Number(h.varMatchRating || 0), 0);
-      r.varRating = +(vSum / r.varRatingHistory.length).toFixed(2);
+    const ratedVar = r.varRatingHistory.filter((h: any) => h.evalSource === "ai" && h.varMatchRating != null && Number(h.varMatchRating) > 0);
+    if (ratedVar.length > 0) {
+      const vSum = ratedVar.reduce((s: number, h: any) => s + Number(h.varMatchRating), 0);
+      r.varRating = +(vSum / ratedVar.length).toFixed(2);
       delete r.manualVarRating;
     } else if (!r.manualVarRating) {
       r.varRating = 0;
@@ -1402,8 +1378,12 @@ function reconcileRefereeStats() {
     const acc = asstAcc.get(a.id);
     if (acc && acc.matches > 0) {
       a.matches = acc.matches;
-      a.rating = +(acc.sumRating / acc.matches).toFixed(2);
-      delete a.manualRating;
+      if (acc.ratedMatches > 0) {
+        a.rating = +(acc.sumRating / acc.ratedMatches).toFixed(2);
+        delete a.manualRating;
+      } else if (!a.manualRating) {
+        a.rating = 0;
+      }
     } else {
       a.matches = 0;
       if (!a.manualRating) a.rating = 0;
@@ -4653,7 +4633,7 @@ __srvCtx.app.post("/api/admin/playoffs/run-all", __srvCtx.admin, async (req, res
       const winSq = f.hg >= f.ag ? hSq : aSq;
       const pMotm = winSq[0] || hSq[0];
       if (pMotm) {
-        f.motm = { pid: pMotm.id, name: pMotm.name, rating: +(7.5 + (f.hg > f.ag ? 0.8 : 0.3)).toFixed(1) };
+        f.motm = { pid: pMotm.id, name: pMotm.name, rating: null };
       }
     }
     __srvCtx.invalidateAgg();
@@ -7554,6 +7534,7 @@ __srvCtx.app.get("/api/admin/lineups/:fid", __srvCtx.admin, (req, res) => {
       logo: __srvCtx.teamLogo(f[s]),
       hasOwner: __srvCtx.isClubOwned(f[s]),
       ...L,
+      pendingAiLineup: Boolean(L.pendingAiLineup),
       startersRaw: L.starters,
       roleSummary: roleLabelsList,
       plannedSubsSummary,
@@ -7982,7 +7963,7 @@ __srvCtx.app.get("/api/admin/referee/:id/details", __srvCtx.admin, async (req, r
     const isVar = f.varReferee === r.name || f.avarReferee === r.name;
     const stored = histMap.get(f.id);
     const storedVar = varHistMap.get(f.id);
-    if ((!isHead && !isVar) || (isHead && stored?.matchRating === void 0) || (isVar && storedVar?.varMatchRating === void 0)) needFetchIds.push(f.id);
+    if ((!isHead && !isVar) || (isHead && stored?.evalSource !== "ai") || (isVar && storedVar?.evalSource !== "ai")) needFetchIds.push(f.id);
   }
   await __srvCtx.ensureMatches(needFetchIds);
   const history: any[] = [];
@@ -8008,12 +7989,12 @@ __srvCtx.app.get("/api/admin/referee/:id/details", __srvCtx.admin, async (req, r
     const stored = histMap.get(f.id);
     const storedVar = varHistMap.get(f.id);
     const matchObj = __srvCtx.getMatch(f.id);
-    const evalStats = roleInMatch === "head" && stored?.matchRating !== void 0
+    const evalStats = roleInMatch === "head" && stored?.evalSource === "ai" && stored?.matchRating != null
       ? stored
       : computeRefereeMatchEval(f, matchObj?.events || [], matchObj, stored);
     const isVarRoleMatch = roleInMatch === "var" || roleInMatch === "avar";
     const varEvalStats = isVarRoleMatch
-      ? (storedVar?.varMatchRating !== void 0 ? storedVar : __srvCtx.computeVarMatchEval(f, matchObj?.events || [], matchObj, storedVar, roleInMatch as "var" | "avar"))
+      ? (storedVar?.evalSource === "ai" && storedVar?.varMatchRating != null ? storedVar : __srvCtx.computeVarMatchEval(f, matchObj?.events || [], matchObj, storedVar, roleInMatch as "var" | "avar"))
       : null;
 
     const yc = evalStats.yc || 0;
@@ -8023,14 +8004,8 @@ __srvCtx.app.get("/api/admin/referee/:id/details", __srvCtx.admin, async (req, r
     const refErr = evalStats.refErr || 0;
     const varChecks = evalStats.varChecks || 0;
     const varOverturns = isVarRoleMatch ? (varEvalStats?.varOverturns ?? 0) : (evalStats.varOverturns || 0);
-    const baseGrade = evalStats.baseGrade ?? (tierInfo.tier === "top" ? 8.05 : tierInfo.tier === "weak" ? 7.8 : 7.9);
-    const controlDelta = evalStats.controlDelta ?? evalStats.disciplineDelta ?? 0;
-    const keyDecisionBonus = evalStats.keyDecisionBonus ?? evalStats.topBonus ?? 0;
-    const varDelta = evalStats.varDelta ?? 0;
-    const errorDelta = evalStats.errorDelta ?? 0;
-    const matchRating = roleInMatch === "head" ? (evalStats.matchRating ?? evalStats.objMatchRating ?? baseGrade) : null;
     const aiEval = evalStats.aiEval || null;
-    const aiAdjustment = evalStats.aiAdjustment || 0;
+    const matchRating = roleInMatch === "head" && evalStats.evalSource === "ai" && evalStats.matchRating != null ? Number(evalStats.matchRating) : null;
 
     history.push({
       fid: f.id,
@@ -8063,26 +8038,26 @@ __srvCtx.app.get("/api/admin/referee/:id/details", __srvCtx.admin, async (req, r
       refErr,
       varChecks,
       varOverturns,
-      baseGrade,
-      controlDelta,
-      keyDecisionBonus,
-      varDelta,
-      errorDelta,
+      baseGrade: null,
+      controlDelta: 0,
+      keyDecisionBonus: 0,
+      varDelta: 0,
+      errorDelta: 0,
       aiEval,
-      aiAdjustment,
+      aiAdjustment: 0,
       matchRating,
-      evalSource: evalStats.evalSource || (aiEval ? "ai" : "fallback"),
+      evalSource: evalStats.evalSource === "ai" && matchRating !== null ? "ai" : "pending",
       varEpisodes: varEvalStats?.varEpisodes ?? 0,
       varConfirmations: varEvalStats?.varConfirmations ?? 0,
-      varBaseGrade: varEvalStats?.baseGrade ?? null,
-      varInterventionDelta: varEvalStats?.interventionDelta ?? 0,
-      varComplexityDelta: varEvalStats?.complexityDelta ?? 0,
-      varErrorDelta: varEvalStats?.errorDelta ?? 0,
+      varBaseGrade: null,
+      varInterventionDelta: 0,
+      varComplexityDelta: 0,
+      varErrorDelta: 0,
       varRoleWeight: varEvalStats?.roleWeight ?? 1,
       varAiEval: varEvalStats?.aiEval ?? null,
-      varAiAdjustment: varEvalStats?.aiAdjustment ?? 0,
-      varMatchRating: varEvalStats?.varMatchRating ?? null,
-      varEvalSource: varEvalStats?.evalSource || (varEvalStats?.aiEval ? "ai" : "fallback")
+      varAiAdjustment: 0,
+      varMatchRating: varEvalStats?.evalSource === "ai" && varEvalStats?.varMatchRating != null ? Number(varEvalStats.varMatchRating) : null,
+      varEvalSource: varEvalStats?.evalSource === "ai" && varEvalStats?.varMatchRating != null ? "ai" : "pending"
     });
   }
   history.sort((a, b) => {
@@ -8120,29 +8095,14 @@ __srvCtx.app.get("/api/admin/referee/:id/details", __srvCtx.admin, async (req, r
         ];
         h.varRatingExplanation = `Оценка ИИ-инспектора (${h.roleLabel}): ${Number(h.varMatchRating).toFixed(2)} из 10.00${h.varAiEval.summary ? ` — ${h.varAiEval.summary}` : ""}.`;
       } else {
-        const varBaseReason = h.tier === "top"
-          ? `Топовый матч («${h.tierReason}») — предварительная база 7.80 (матч ещё не оценён ИИ).`
-          : h.tier === "weak"
-            ? `Рядовой матч («${h.tierReason}») — предварительная база 7.50 (матч ещё не оценён ИИ).`
-            : `Стандартный матч — предварительная база 7.60 (матч ещё не оценён ИИ).`;
-        const intReason = h.varOverturns > 0 && h.refErr === 0
-          ? `Вмешательства ВАР: ${h.varOverturns} пересмотр(а) из ${h.varEpisodes} пров.`
-          : h.varEpisodes > 0
-            ? `Проверено эпизодов: ${h.varEpisodes}, пересмотров: ${h.varOverturns}.`
-            : `Без затяжных вмешательств ВАР.`;
-        const vErrReason = h.refErr > 0 ? `Зафиксированы ошибки в протоколе (${h.refErr}).` : `Грубых ошибок в протоколе не отмечено.`;
-        h.varFactors = [
-          { key: "base", label: "⚠️ Предварительно (без ИИ)", delta: Number(h.varBaseGrade || 7.6), isBase: true, reason: varBaseReason },
-          { key: "intervention", label: "Эпизоды и пересмотры", delta: Number(h.varInterventionDelta || 0), reason: intReason },
-          { key: "errors", label: "Ошибки протокола", delta: Number(h.varErrorDelta || 0), reason: vErrReason }
-        ];
-        h.varRatingExplanation = `Предварительная оценка до запуска ИИ-инспектора: ${Number(h.varMatchRating).toFixed(2)} (нажмите «Оценить матч через ИИ» для полноценной оценки 2.00–10.00).`;
+        h.varFactors = [];
+        h.varRatingExplanation = `Оценка ВАР ещё не выставлена ИИ-инспектором (проверено эпизодов: ${h.varEpisodes}, пересмотров: ${h.varOverturns}, ошибок: ${h.refErr}) — нажмите «Оценить ИИ».`;
       }
     }
     if (h.roleInMatch !== "head") {
       h.ratingFactors = [];
       h.ratingExplanation = (h.roleInMatch === "var" || h.roleInMatch === "avar")
-        ? `Отработал матч в видеокомнате (${h.roleLabel}, оценка ВАР ${Number(h.varMatchRating || 0).toFixed(2)}). В средний рейтинг главного арбитра в поле не засчитывается.`
+        ? `Отработал матч в видеокомнате (${h.roleLabel}${h.varEvalSource === "ai" && h.varMatchRating != null ? `, оценка ВАР ${Number(h.varMatchRating).toFixed(2)}` : ", ВАР ожидает оценки ИИ"}). В средний рейтинг главного арбитра в поле не засчитывается.`
         : `Отработал матч в роли «${h.roleLabel}». В средний рейтинг главного арбитра засчитываются только матчи в поле.`;
       continue;
     }
@@ -8172,17 +8132,8 @@ __srvCtx.app.get("/api/admin/referee/:id/details", __srvCtx.admin, async (req, r
       ];
       h.ratingExplanation = `Оценка ИИ-инспектора за матч: ${Number(h.matchRating).toFixed(2)} из 10.00${h.aiEval.summary ? ` — ${h.aiEval.summary}` : ""}. Все оценки ИИ суммируются в сезонный рейтинг арбитра.`;
     } else {
-      const baseReason = h.tier === "top"
-        ? `Топовый матч («${h.tierReason}») — предварительная база 7.80 (матч ещё не оценён ИИ).`
-        : h.tier === "weak"
-          ? `Рядовой матч («${h.tierReason}») — предварительная база 7.40 (матч ещё не оценён ИИ).`
-          : `Стандартный матч — предварительная база 7.60 (матч ещё не оценён ИИ).`;
-      h.ratingFactors = [
-        { key: "base", label: "⚠️ Предварительно (без ИИ)", delta: Number(h.baseGrade || 7.6), isBase: true, reason: baseReason },
-        { key: "control", label: "Карточки и фолы", delta: Number(h.controlDelta || 0), reason: `${h.yc} ЖК, ${h.fouls} фолов, ${h.rc} КК, ${h.penCount} пен.` },
-        { key: "var", label: "VAR и ошибки", delta: Number((h.varDelta || 0) + (h.errorDelta || 0)), reason: `VAR пересмотров: ${h.varOverturns}, ошибок (ref_error): ${h.refErr}.` }
-      ];
-      h.ratingExplanation = `Предварительная оценка без ИИ: ${Number(h.matchRating).toFixed(2)}. Нажмите «Оценить матч (ИИ)» для выставления оценки нейросетью по шкале 2.00–10.00.`;
+      h.ratingFactors = [];
+      h.ratingExplanation = `Оценка ещё не выставлена ИИ-инспектором (${h.yc} ЖК, ${h.fouls} фолов, ${h.rc} КК, ошибок: ${h.refErr}) — нажмите «Оценить ИИ» для выставления оценки нейросетью по шкале 2.00–10.00.`;
     }
   }
 
@@ -8192,8 +8143,10 @@ __srvCtx.app.get("/api/admin/referee/:id/details", __srvCtx.admin, async (req, r
     const n = list.length;
     const sum = (k) => list.reduce((s, x) => s + (Number(x[k]) || 0), 0);
     const avg = (k) => n ? +(sum(k) / n).toFixed(2) : 0;
+    const rated = list.filter((x) => x.evalSource === "ai" && x.matchRating != null && Number(x.matchRating) > 0);
     return {
       matches: n,
+      ratedMatches: rated.length,
       otherRoleMatches: varList.length,
       yellows: sum("yc"),
       reds: sum("rc"),
@@ -8205,7 +8158,7 @@ __srvCtx.app.get("/api/admin/referee/:id/details", __srvCtx.admin, async (req, r
       avgPenalties: avg("penCount"),
       avgFouls: avg("fouls"),
       avgErrors: avg("refErr"),
-      avgRating: n ? +(list.reduce((s, x) => s + (Number(x.matchRating) || 0), 0) / n).toFixed(2) : 0,
+      avgRating: rated.length ? +(rated.reduce((s, x) => s + Number(x.matchRating), 0) / rated.length).toFixed(2) : null,
       cleanCount: list.filter((x) => (x.refErr || 0) === 0 && (x.varOverturns || 0) === 0).length
     };
   };
@@ -8218,7 +8171,7 @@ __srvCtx.app.get("/api/admin/referee/:id/details", __srvCtx.admin, async (req, r
       return "Отработанных матчей этого уровня пока нет — статистика появится после проведения игр.";
     }
     const parts: string[] = [];
-    parts.push(`средняя оценка ${Number(st.avgRating || 0).toFixed(2)}`);
+    parts.push(st.avgRating != null ? `средняя оценка ИИ ${Number(st.avgRating).toFixed(2)}` : "ожидает оценки ИИ");
     if (st.avgYellows >= 5) parts.push(`строгая планка (${st.avgYellows} ЖК/игру)`);
     else if (st.avgYellows <= 3) parts.push(`мягкая планка (${st.avgYellows} ЖК/игру)`);
     else parts.push(`ровная планка (${st.avgYellows} ЖК/игру)`);
@@ -8229,22 +8182,22 @@ __srvCtx.app.get("/api/admin/referee/:id/details", __srvCtx.admin, async (req, r
   };
 
   let comparisonSummary = "";
-  if (topStats.matches > 0 && weakStats.matches > 0) {
+  if (topStats.avgRating != null && weakStats.avgRating != null) {
     const diffR = +(topStats.avgRating - weakStats.avgRating).toFixed(2);
     if (diffR >= 0.25) comparisonSummary = `В топовых матчах получает более высокие оценки (${topStats.avgRating.toFixed(2)} против ${weakStats.avgRating.toFixed(2)} в слабых) — уверенно держит большие игры.`;
     else if (diffR <= -0.25) comparisonSummary = `В рядовых матчах судит спокойнее и получает выше (${weakStats.avgRating.toFixed(2)} против ${topStats.avgRating.toFixed(2)} в топовых).`;
     else comparisonSummary = `Показывает ровный уровень оценок в играх любого статуса (${topStats.avgRating.toFixed(2)} в топах и ${weakStats.avgRating.toFixed(2)} в слабых).`;
   } else {
-    comparisonSummary = "Сравнение появится после проведения матчей обоих уровней (топовых и слабых).";
+    comparisonSummary = "Сравнение появится после выставления оценок ИИ за матчи обоих уровней (топовых и слабых).";
   }
 
-  const ratingsArr = headDone.map((h) => Number(h.matchRating)).filter((v) => Number.isFinite(v) && v > 0);
+  const ratingsArr = headDone.filter((h) => h.evalSource === "ai" && h.matchRating != null).map((h) => Number(h.matchRating)).filter((v) => Number.isFinite(v) && v > 0);
   const avgMatchRating = ratingsArr.length ? +(ratingsArr.reduce((s, v) => s + v, 0) / ratingsArr.length).toFixed(2) : 0;
   const bestMatchRating = ratingsArr.length ? +Math.max(...ratingsArr).toFixed(2) : 0;
   const worstMatchRating = ratingsArr.length ? +Math.min(...ratingsArr).toFixed(2) : 0;
   const currentRating = Number(r.rating || 0);
 
-  const varRatingsArr = varDone.map((h) => Number(h.varMatchRating)).filter((v) => Number.isFinite(v) && v > 0);
+  const varRatingsArr = varDone.filter((h) => h.varEvalSource === "ai" && h.varMatchRating != null).map((h) => Number(h.varMatchRating)).filter((v) => Number.isFinite(v) && v > 0);
   const avgVarMatchRating = varRatingsArr.length ? +(varRatingsArr.reduce((s, v) => s + v, 0) / varRatingsArr.length).toFixed(2) : 0;
   const bestVarMatchRating = varRatingsArr.length ? +Math.max(...varRatingsArr).toFixed(2) : 0;
   const worstVarMatchRating = varRatingsArr.length ? +Math.min(...varRatingsArr).toFixed(2) : 0;

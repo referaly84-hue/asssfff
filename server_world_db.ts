@@ -839,33 +839,9 @@ function computeVarMatchEval(f, events = [], matchObj: any = null, storedVarHist
   }
 
   const tierInfo = classifyMatchTier(f);
-  const baseGrade = tierInfo.tier === "top" ? 7.8 : tierInfo.tier === "weak" ? 7.5 : 7.6;
   const roleWeight = roleInMatch === "avar" ? 0.85 : 1.0;
 
-  let interventionDelta = 0;
-  if (varOverturns > 0 && refErr === 0) {
-    interventionDelta = +Math.min(0.8, (0.40 + (varOverturns - 1) * 0.20) * roleWeight).toFixed(2);
-  } else if (varOverturns > 0 && refErr > 0) {
-    interventionDelta = +(0.20 * roleWeight).toFixed(2);
-  } else if (varEpisodes > 0 && refErr === 0) {
-    interventionDelta = +(0.20 * roleWeight).toFixed(2);
-  } else if ((rc > 0 || pen > 0 || goals > 0) && refErr === 0) {
-    interventionDelta = +(0.10 * roleWeight).toFixed(2);
-  }
-
-  let complexityDelta = 0;
-  if (varEpisodes >= 4) {
-    complexityDelta = -0.20;
-  } else if ((rc > 0 || pen > 0 || varOverturns > 0) && refErr === 0) {
-    complexityDelta = +(0.20 * roleWeight).toFixed(2);
-  }
-
-  let errorDelta = 0;
-  if (refErr > 0) {
-    errorDelta = -Math.min(4.0, +(refErr * 1.3 * roleWeight).toFixed(2));
-  }
-
-  const objVarRating = +clamp(baseGrade + interventionDelta + complexityDelta + errorDelta, 2.0, 10.0).toFixed(2);
+  const objVarRating: number | null = null;
 
   const rawAiVarEval = matchObj?.varReport || f?.varReport || storedVarHist?.aiEval || null;
   let aiEval: { rating: number; avarRating?: number; summary: string } | null = null;
@@ -882,42 +858,74 @@ function computeVarMatchEval(f, events = [], matchObj: any = null, storedVarHist
     }
   }
 
-  const evalSource: "ai" | "fallback" = aiEval ? "ai" : "fallback";
-  const varMatchRating = aiEval ? aiEval.rating : objVarRating;
-  const aiAdjustment = aiEval ? +(varMatchRating - objVarRating).toFixed(2) : 0;
+  const evalSource: "ai" | "pending" = aiEval ? "ai" : "pending";
+  const varMatchRating = aiEval ? aiEval.rating : null;
+  const aiAdjustment = 0;
 
   return {
     yc, rc, pen, goals, refErr,
     varCheckEvents, varEpisodes, varOverturns, varConfirmations,
-    tierInfo, baseGrade, interventionDelta, complexityDelta, errorDelta, roleWeight,
+    tierInfo,
+    baseGrade: null,
+    interventionDelta: 0,
+    complexityDelta: 0,
+    errorDelta: 0,
+    roleWeight,
     objVarRating, aiEval, aiAdjustment, varMatchRating, evalSource
   };
 }
 
+const _pendingWeatherFetches = new Set<string>();
+
 function assignFixtureWeather(f) {
   if (!f) return f;
+  if (f.weatherDetails?.isStatistical || f.weatherDetails?.source === "climate") {
+    f.weather = "";
+    f.weatherShort = "";
+    f.weatherDetails = null;
+  }
+  if (f.weather && __srvCtx.isValidRichWeather(f.weatherDetails) && !f.weatherDetails?.isStatistical) {
+    return f;
+  }
+  if (process.env.NODE_ENV === "test" || typeof __srvCtx.fetchRealMatchWeather !== "function") {
+    return f;
+  }
   const homeTeam = (__srvCtx.db?.teams || []).find((t) => t.id === f.home);
   const matchCity = f.city || homeTeam?.city || "\u041C\u043E\u0441\u043A\u0432\u0430";
-  const matchDate = f.gameDate || f.date || "2026-09-15";
+  const matchDate = f.gameDate || f.date || new Date().toISOString().slice(0, 10);
   const matchTime = f.gameTime || f.time || "17:00";
-  const w = __srvCtx.calculateMatchWeather(matchCity, matchDate, matchTime);
-  f.weather = w.text;
-  f.weatherShort = w.short;
-  f.weatherDetails = {
-    temp: w.temp,
-    feelsLike: w.feelsLike,
-    condition: w.condition,
-    icon: w.icon,
-    wind: w.wind,
-    windDir: w.windDir,
-    humidity: w.humidity,
-    pressure: w.pressure,
-    precipitation: w.precipitation,
-    pitch: w.pitch
-  };
-  if (__srvCtx.db?.dailyWeather) {
-    __srvCtx.db.dailyWeather[`${matchCity}_${matchDate}`] = w;
-  }
+  const fetchKey = `${f.id || ""}:${matchCity}:${matchDate}:${matchTime}`;
+  if (_pendingWeatherFetches.has(fetchKey)) return f;
+  _pendingWeatherFetches.add(fetchKey);
+  __srvCtx.fetchRealMatchWeather(matchCity, matchDate, matchTime)
+    .then((w: any) => {
+      if (!w || w.isStatistical) return;
+      f.weather = w.text;
+      f.weatherShort = w.short;
+      f.weatherDetails = {
+        temp: w.temp,
+        feelsLike: w.feelsLike,
+        condition: w.condition,
+        icon: w.icon,
+        wind: w.wind,
+        windDir: w.windDir,
+        humidity: w.humidity,
+        pressure: w.pressure,
+        precipitation: w.precipitation,
+        pitch: w.pitch,
+        source: w.source,
+        sourceLabel: w.sourceLabel,
+        isStatistical: false
+      };
+      if (__srvCtx.db?.dailyWeather) {
+        __srvCtx.db.dailyWeather[`${matchCity}_${matchDate}`] = w;
+      }
+      save();
+    })
+    .catch(() => {})
+    .finally(() => {
+      _pendingWeatherFetches.delete(fetchKey);
+    });
   return f;
 }
 
@@ -1036,13 +1044,6 @@ function saveNow(immediatePg = false) {
   }
   try {
     if (!__srvCtx.pgActive && __srvCtx.db?._wipedEmpty) return;
-    if (__srvCtx.db && Array.isArray(__srvCtx.db.fixtures) && (_weatherCheckedFxRef !== __srvCtx.db.fixtures || _weatherCheckedFxLen !== __srvCtx.db.fixtures.length)) {
-      for (const f of __srvCtx.db.fixtures) {
-        if (!f.weather || !__srvCtx.isValidRichWeather(f.weatherDetails)) assignFixtureWeather(f);
-      }
-      _weatherCheckedFxRef = __srvCtx.db.fixtures;
-      _weatherCheckedFxLen = __srvCtx.db.fixtures.length;
-    }
     __srvCtx.db._savedAt = Date.now();
     if (__srvCtx.pgActive) {
       __srvCtx.pgQueueState(() => __srvCtx.db, immediatePg);

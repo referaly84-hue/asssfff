@@ -35,7 +35,6 @@ export function registerWeatherScoutsModule(__srvCtx: any) {
     WARMUP_DIALOGUES: { enumerable: true, configurable: true, get: () => WARMUP_DIALOGUES },
     _secCache: { enumerable: true, configurable: true, get: () => _secCache, set: (v: any) => { _secCache = v; } },
     buildOfficialRplPots: { enumerable: true, configurable: true, get: () => buildOfficialRplPots },
-    calculateMatchWeather: { enumerable: true, configurable: true, get: () => calculateMatchWeather },
     collectLegacy: { enumerable: true, configurable: true, get: () => collectLegacy },
     collectPlayerSeasonScoutProfile: { enumerable: true, configurable: true, get: () => collectPlayerSeasonScoutProfile },
     drawNextRegionsRound: { enumerable: true, configurable: true, get: () => drawNextRegionsRound },
@@ -1713,25 +1712,6 @@ function getOrCreateCityClimate(cityInput: string) {
   return buildMonthlyClimate({ city, region: geoWorld?.region, lat, lon, tSummerDay, tWinterDay, rainProb });
 }
 
-function hashWeatherSeed(str: string) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function weatherPrng(seed: number) {
-  let s = seed >>> 0 || 1;
-  return () => {
-    s = (s + 1831565813) >>> 0;
-    let t = Math.imul(s ^ s >>> 15, 1 | s);
-    t = (t + Math.imul(t ^ t >>> 7, 61 | t)) ^ t;
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
-  };
-}
-
 function isValidRichWeather(wd: any) {
   return !!(
     wd &&
@@ -1748,157 +1728,6 @@ function isValidRichWeather(wd: any) {
     wd.condition !== "clear" &&
     wd.condition !== "rain"
   );
-}
-
-function calculateMatchWeather(cityName: string, dateStr?: string, timeStr?: string) {
-  const city = String(cityName || "\u041C\u043E\u0441\u043A\u0432\u0430").trim() || "\u041C\u043E\u0441\u043A\u0432\u0430";
-  const climate = getOrCreateCityClimate(city);
-  const now = new Date();
-  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || "")) ? String(dateStr) : now.toISOString().slice(0, 10);
-  const cleanTime = /^\d{1,2}:\d{2}$/.test(String(timeStr || "")) ? String(timeStr).padStart(5, "0") : "17:00";
-  const parts = cleanDate.split("-").map((n) => parseInt(n, 10));
-  const mIdx = clampNum((parts[1] || 1) - 1, 0, 11);
-  const day = clampNum(parts[2] || 15, 1, 31);
-  const timeParts = cleanTime.split(":").map((n) => parseInt(n, 10));
-  const hh = clampNum(Number.isFinite(timeParts[0]) ? timeParts[0] : 17, 0, 23);
-  const mm = clampNum(Number.isFinite(timeParts[1]) ? timeParts[1] : 0, 0, 59);
-  const hourFloat = hh + mm / 60;
-
-  const curM = climate.months[mIdx];
-  const neighborIdx = day < 15 ? (mIdx + 11) % 12 : (mIdx + 1) % 12;
-  const neighborM = climate.months[neighborIdx];
-  const blend = day < 15 ? (15 - day) / 30 : day > 15 ? (day - 15) / 30 : 0;
-  const lerp = (a: number, b: number) => a + (b - a) * blend;
-
-  const tDay = lerp(curM.tDay, neighborM.tDay);
-  const tNight = lerp(curM.tNight, neighborM.tNight);
-  const tMax = lerp(curM.tMax ?? curM.tDay + 9, neighborM.tMax ?? neighborM.tDay + 9);
-  const tMin = lerp(curM.tMin ?? curM.tNight - 13, neighborM.tMin ?? neighborM.tNight - 13);
-  const precipProb = lerp(curM.precipProb ?? 0.45, neighborM.precipProb ?? 0.45);
-  const snowProb = lerp(curM.snowProb ?? 0, neighborM.snowProb ?? 0);
-  const avgWind = lerp(curM.avgWind ?? 3.2, neighborM.avgWind ?? 3.2);
-  const baseHumidity = lerp(curM.humidity ?? 75, neighborM.humidity ?? 75);
-
-  const dayRand = weatherPrng(hashWeatherSeed(`${city.toLowerCase()}|${cleanDate}`));
-  const timeRand = weatherPrng(hashWeatherSeed(`${city.toLowerCase()}|${cleanDate}|${cleanTime}`));
-
-  const diurnal = 0.5 + 0.5 * Math.cos(((hourFloat - 14.5) / 24) * 2 * Math.PI);
-  const baseTemp = tNight + (tDay - tNight) * diurnal;
-  const synopticAnomaly = (dayRand() + dayRand() - 1) * 4.8;
-  const microTemp = (timeRand() - 0.5) * 1.0;
-  let temp = Math.round(clampNum(baseTemp + synopticAnomaly + microTemp, tMin, tMax));
-  if (Object.is(temp, -0)) temp = 0;
-
-  const precipRoll = dayRand();
-  const precipTypeRoll = dayRand();
-  const cloudRoll = dayRand();
-  const windFactor = 0.65 + dayRand() * 0.8 + (timeRand() - 0.5) * 0.14;
-  const windDirRoll = dayRand();
-  const windDirIdxRoll = Math.floor(dayRand() * WIND_DIRS_8.length);
-  const pressureOffset = Math.round((dayRand() + dayRand() - 1) * 9);
-  const humidityOffset = Math.round((dayRand() + dayRand() - 1) * 11 + (timeRand() - 0.5) * 4);
-
-  const wind = Math.max(0.5, round1(avgWind * windFactor));
-  const baseDir = curM.windDir || "\u0417";
-  const windDir = windDirRoll < 0.68 ? baseDir : WIND_DIRS_8[windDirIdxRoll];
-
-  const effPrecipProb = temp <= -18 ? precipProb * 0.5 : precipProb;
-  const hasPrecip = precipRoll < effPrecipProb;
-
-  let condition = "\u043E\u0431\u043B\u0430\u0447\u043D\u043E \u0441 \u043F\u0440\u043E\u044F\u0441\u043D\u0435\u043D\u0438\u044F\u043C\u0438";
-  let icon = "\u26C5";
-  let precipitation = "\u0431\u0435\u0437 \u043E\u0441\u0430\u0434\u043A\u043E\u0432";
-
-  if (hasPrecip) {
-    const isSnow = temp <= -2 || (temp <= 2 && precipTypeRoll < Math.max(snowProb, temp <= 0 ? 0.85 : 0.45));
-    if (isSnow) {
-      if (temp >= -1 && temp <= 2 && precipTypeRoll < 0.62) {
-        condition = "\u043C\u043E\u043A\u0440\u044B\u0439 \u0441\u043D\u0435\u0433";
-        icon = "\u2744\uFE0F";
-        precipitation = "\u043C\u043E\u043A\u0440\u044B\u0439 \u0441\u043D\u0435\u0433";
-      } else if (precipTypeRoll < 0.74) {
-        condition = "\u043D\u0435\u0431\u043E\u043B\u044C\u0448\u043E\u0439 \u0441\u043D\u0435\u0433";
-        icon = "\u{1F328}\uFE0F";
-        precipitation = "\u043D\u0435\u0431\u043E\u043B\u044C\u0448\u043E\u0439 \u0441\u043D\u0435\u0433";
-      } else {
-        condition = "\u0441\u043D\u0435\u0433\u043E\u043F\u0430\u0434";
-        icon = "\u2744\uFE0F";
-        precipitation = "\u0441\u043D\u0435\u0433\u043E\u043F\u0430\u0434";
-      }
-    } else {
-      if (precipTypeRoll < 0.56) {
-        condition = "\u0432\u0440\u0435\u043C\u0435\u043D\u0430\u043C\u0438 \u043D\u0435\u0431\u043E\u043B\u044C\u0448\u043E\u0439 \u0434\u043E\u0436\u0434\u044C";
-        icon = "\u{1F326}\uFE0F";
-        precipitation = "\u043C\u0435\u043B\u043A\u0438\u0439 \u0434\u043E\u0436\u0434\u044C";
-      } else if (precipTypeRoll < 0.86) {
-        condition = "\u0434\u043E\u0436\u0434\u044C";
-        icon = "\u{1F327}\uFE0F";
-        precipitation = "\u0434\u043E\u0436\u0434\u044C";
-      } else {
-        condition = "\u043B\u0438\u0432\u043D\u0435\u0432\u044B\u0439 \u0434\u043E\u0436\u0434\u044C";
-        icon = "\u{1F327}\uFE0F";
-        precipitation = "\u043B\u0438\u0432\u043D\u0435\u0432\u044B\u0439 \u0434\u043E\u0436\u0434\u044C";
-      }
-    }
-  } else if (cloudRoll < 0.34) {
-    condition = "\u043C\u0430\u043B\u043E\u043E\u0431\u043B\u0430\u0447\u043D\u043E, \u0441\u043E\u043B\u043D\u0435\u0447\u043D\u043E";
-    icon = "\u2600\uFE0F";
-  } else if (cloudRoll < 0.68) {
-    condition = "\u043F\u0435\u0440\u0435\u043C\u0435\u043D\u043D\u0430\u044F \u043E\u0431\u043B\u0430\u0447\u043D\u043E\u0441\u0442\u044C";
-    icon = "\u{1F324}\uFE0F";
-  }
-
-  const diurnalHumBoost = Math.round((1 - diurnal) * 8);
-  const humidity = Math.round(clampNum(baseHumidity + (hasPrecip ? 9 : -3) + diurnalHumBoost + humidityOffset, 30, 98));
-  const elev = Number(climate.elevationM ?? 100);
-  const pressure = Math.round(clampNum(754 - elev / 11.5 + (hasPrecip ? -5 : 2) + pressureOffset, 720, 775));
-
-  let feelsLike = temp;
-  if (temp <= 10 && wind >= 1.4) {
-    const wKmh = wind * 3.6;
-    feelsLike = Math.round(13.12 + 0.6215 * temp - 11.37 * Math.pow(wKmh, 0.16) + 0.3965 * temp * Math.pow(wKmh, 0.16));
-  } else if (temp >= 25 && humidity >= 50) {
-    feelsLike = Math.round(temp + (humidity - 45) * 0.05);
-  }
-  if (Object.is(feelsLike, -0)) feelsLike = 0;
-
-  let pitch = "\u0433\u0430\u0437\u043E\u043D \u0432 \u043E\u0442\u043B\u0438\u0447\u043D\u043E\u043C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0438";
-  if (temp <= -5) {
-    pitch = "\u0433\u0430\u0437\u043E\u043D \u043F\u043E\u0434\u043C\u0451\u0440\u0437\u0448\u0438\u0439, \u043F\u043E\u0434\u043E\u0433\u0440\u0435\u0432 \u043F\u043E\u043B\u044F \u0432\u043A\u043B\u044E\u0447\u0451\u043D \u043D\u0430 \u043F\u043E\u043B\u043D\u0443\u044E \u043C\u043E\u0449\u043D\u043E\u0441\u0442\u044C";
-  } else if ((precipitation === "\u043D\u0435\u0431\u043E\u043B\u044C\u0448\u043E\u0439 \u0441\u043D\u0435\u0433" || precipitation === "\u043C\u043E\u043A\u0440\u044B\u0439 \u0441\u043D\u0435\u0433" || precipitation === "\u0441\u043D\u0435\u0433\u043E\u043F\u0430\u0434") && temp <= 0) {
-    pitch = "\u0433\u0430\u0437\u043E\u043D \u0437\u0430\u0441\u043D\u0435\u0436\u0435\u043D, \u0440\u0430\u0437\u043C\u0435\u0442\u043A\u0430 \u043E\u0447\u0438\u0449\u0435\u043D\u0430, \u0432\u043A\u043B\u044E\u0447\u0451\u043D \u044D\u043B\u0435\u043A\u0442\u0440\u043E\u043F\u043E\u0434\u043E\u0433\u0440\u0435\u0432";
-  } else if (precipitation !== "\u0431\u0435\u0437 \u043E\u0441\u0430\u0434\u043A\u043E\u0432") {
-    pitch = "\u0433\u0430\u0437\u043E\u043D \u043C\u043E\u043A\u0440\u044B\u0439, \u0431\u044B\u0441\u0442\u0440\u044B\u0439 \u043E\u0442\u0441\u043A\u043E\u043A \u0438 \u0441\u043A\u043E\u043B\u044C\u0436\u0435\u043D\u0438\u0435 \u043C\u044F\u0447\u0430";
-  } else if (temp >= 28) {
-    pitch = "\u0433\u0430\u0437\u043E\u043D \u0441\u0443\u0445\u043E\u0439, \u0436\u0430\u0440\u043A\u0430\u044F \u043F\u043E\u0433\u043E\u0434\u0430, \u043F\u0440\u0435\u0434\u0443\u0441\u043C\u043E\u0442\u0440\u0435\u043D\u044B \u043F\u0430\u0443\u0437\u044B \u043D\u0430 \u0432\u043E\u0434\u043E\u043F\u043E\u0439";
-  } else if (temp < 8) {
-    pitch = "\u0433\u0430\u0437\u043E\u043D \u043F\u043B\u043E\u0442\u043D\u044B\u0439, \u0442\u0435\u043C\u043F\u0435\u0440\u0430\u0442\u0443\u0440\u0430 \u043A\u043E\u043C\u0444\u043E\u0440\u0442\u043D\u0430 \u0434\u043B\u044F \u0432\u044B\u0441\u043E\u043A\u043E\u0433\u043E \u0442\u0435\u043C\u043F\u0430";
-  }
-
-  const tempStr = temp > 0 ? `+${temp}` : `${temp}`;
-  const text = `${tempStr}\xB0C, ${condition}, \u0432\u0435\u0442\u0435\u0440 ${wind} \u043C/\u0441 (${windDir}), \u0432\u043B\u0430\u0436\u043D\u043E\u0441\u0442\u044C ${humidity}%; ${pitch}`;
-  const short = `${icon} ${tempStr}\xB0C, ${condition}`;
-
-  return {
-    city,
-    date: cleanDate,
-    time: cleanTime,
-    temp,
-    feelsLike,
-    condition,
-    icon,
-    wind,
-    windDir,
-    humidity,
-    pressure,
-    precipitation,
-    pitch,
-    text,
-    short,
-    source: "climate",
-    sourceLabel: "\u041A\u043B\u0438\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0430\u044F \u043C\u043E\u0434\u0435\u043B\u044C (\u0441\u0440\u0435\u0434\u043D\u0435\u043C\u043D\u043E\u0433\u043E\u043B\u0435\u0442\u043D\u044F\u044F \u043D\u043E\u0440\u043C\u0430)",
-    isStatistical: true
-  };
 }
 
 var geoCoordCache = /* @__PURE__ */ new Map();
@@ -2350,11 +2179,10 @@ async function fetchRealMatchWeather(cityName: string, dateStr?: string, timeStr
       realWeatherCache.set(cacheKey, { ts: Date.now(), data: result });
       return result;
     }
-  } catch {
+  } catch (err: any) {
+    throw new Error(`Сервис реальной погоды Open-Meteo временно недоступен: ${err?.message || "сетевая ошибка"}`);
   }
-  const fallback = calculateMatchWeather(city, cleanDate, cleanTime);
-  realWeatherCache.set(cacheKey, { ts: Date.now() - REAL_WEATHER_TTL_MS + 10 * 60 * 1e3, data: fallback });
-  return fallback;
+  throw new Error("Сервис реальной погоды Open-Meteo не вернул прогноз для выбранного города и даты.");
 }
 
 var RUSSIAN_FIRST_NAMES = ["\u0418\u0432\u0430\u043D", "\u0410\u043B\u0435\u043A\u0441\u0435\u0439", "\u0414\u043C\u0438\u0442\u0440\u0438\u0439", "\u041C\u0430\u043A\u0441\u0438\u043C", "\u0421\u0435\u0440\u0433\u0435\u0439", "\u0410\u0440\u0442\u0435\u043C", "\u041C\u0438\u0445\u0430\u0438\u043B", "\u0414\u0430\u043D\u0438\u0438\u043B", "\u041A\u0438\u0440\u0438\u043B\u043B", "\u041D\u0438\u043A\u0438\u0442\u0430", "\u0410\u043D\u0434\u0440\u0435\u0439", "\u0418\u043B\u044C\u044F"];
@@ -2798,12 +2626,14 @@ function collectPlayerSeasonScoutProfile(db2: any, pid: string, currentFixture?:
         const cachedM = __srvCtx.getMatch(f.id);
         if (Array.isArray(cachedM?.ratings)) ratingsArr = cachedM.ratings;
       }
-      if (!ratingsArr.length && typeof __srvCtx.computeMatchRatings === "function") {
-        ratingsArr = __srvCtx.computeMatchRatings({ stats: f.st }, f, teamNameLookup(f.home), teamNameLookup(f.away));
-      }
       const foundR = ratingsArr.find((x: any) => (x.playerId || x.id) === pid);
-      rVal = Number(foundR?.rating || 6.5);
-      watch.ratingsByFixture[f.id] = rVal;
+      const parsedR = foundR && foundR.rating != null && foundR.rating !== "" ? Number(foundR.rating) : NaN;
+      rVal = Number.isFinite(parsedR) && parsedR > 0 ? parsedR : 0;
+      if (rVal > 0) {
+        watch.ratingsByFixture[f.id] = rVal;
+      } else {
+        delete watch.ratingsByFixture[f.id];
+      }
     }
 
     const isFixtureMotm = Boolean(
@@ -2816,7 +2646,7 @@ function collectPlayerSeasonScoutProfile(db2: any, pid: string, currentFixture?:
       watch.motmFixtures[f.id] = true;
       motmCount += 1;
     }
-    ratingSeq.push(rVal);
+    if (rVal > 0) ratingSeq.push(rVal);
   }
 
   const unusedBenchCount = Math.max(0, officialTeamDone.length - games) + benchApps;
@@ -2873,7 +2703,7 @@ function estimateForeignFeeMln(player2: any, offerType: "transfer" | "loan", sea
   if (seasonStats?.isBenchTarget) {
     formMult = 0.78;
   } else if (seasonStats && seasonStats.games >= 3) {
-    const avgR = Number(seasonStats.avgRating || 6.8);
+    const avgR = Number(seasonStats.avgRating || 0);
     if (avgR >= 7.5) formMult += 0.22;
     else if (avgR >= 7.2) formMult += 0.12;
     if ((seasonStats.goals || 0) + (seasonStats.assists || 0) >= 6) formMult += 0.08;
@@ -2897,7 +2727,8 @@ function formatSeasonSummaryText(pObj: any, st: any): string {
     return st.teamMatches > 0 ? `сидит в запасе / в ротации (${st.unusedBenchCount} игр без старта)` : "игровой резерв";
   }
   const isGk = pObj?.pos === "ВР";
-  const parts = [`${st.games} ${__srvCtx.ruPlural(st.games, "матч", "матча", "матчей")}`, `ср. оценка ${st.avgRating}`];
+  const parts = [`${st.games} ${__srvCtx.ruPlural(st.games, "матч", "матча", "матчей")}`];
+  if (st.avgRating > 0) parts.push(`ср. оценка ${st.avgRating}`);
   if (isGk) {
     if (st.cleanSheets > 0) parts.push(`${st.cleanSheets} на ноль`);
     if (st.saves > 0) parts.push(`${st.saves} ${__srvCtx.ruPlural(st.saves, "сейв", "сейва", "сейвов")}`);

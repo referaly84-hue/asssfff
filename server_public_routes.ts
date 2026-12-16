@@ -103,8 +103,12 @@ __srvCtx.app.get("/api/weather/city/:cityName", async (req, res) => {
   const cityName = req.params.cityName;
   const dateStr = String(req.query.date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
   const timeStr = String(req.query.time || "17:00");
-  const w = await __srvCtx.fetchRealMatchWeather(cityName, dateStr, timeStr);
-  res.json(w);
+  try {
+    const w = await __srvCtx.fetchRealMatchWeather(cityName, dateStr, timeStr);
+    res.json(w);
+  } catch (err: any) {
+    return __srvCtx.fail(res, err?.message || "Сервис реальной погоды Open-Meteo временно недоступен", 503);
+  }
 });
 
 __srvCtx.app.get("/api/fixtures", (req, res) => {
@@ -172,7 +176,7 @@ __srvCtx.app.get("/api/match/:id", async (req, res) => {
       pos: rawMotm.pos || mp?.pos || "ЦП",
       teamId: resolvedTid,
       team: resolvedTeamName,
-      rating: rawMotm.rating || "7.5",
+      rating: rawMotm.rating != null && rawMotm.rating !== "" && Number(rawMotm.rating) > 0 ? rawMotm.rating : null,
       goals: rawMotm.goals || 0,
       assists: rawMotm.assists || 0,
       saves: (rawMotm.pos || mp?.pos) === "ВР" ? (rawMotm.saves || 0) : 0,
@@ -188,7 +192,7 @@ __srvCtx.app.get("/api/match/:id", async (req, res) => {
       ...rawMotm,
       player: p,
       name: rawMotm.name || p.name,
-      rating: rawMotm.rating || p.rating,
+      rating: (rawMotm.rating != null && rawMotm.rating !== "" && Number(rawMotm.rating) > 0) ? rawMotm.rating : (p.rating ?? null),
       headline: rawMotm.headline || rawMotm.interview?.headline || `«${p.name}»`,
       quote: hasRealMotmQuote ? ((rawQa.length ? rawQa[0]?.answer : rawQuote) || "") : "",
       qa: hasRealMotmQuote ? rawQa : [],
@@ -322,7 +326,7 @@ __srvCtx.app.get("/api/match/:id", async (req, res) => {
         const L = m.ctx.lineup[s];
         if (L) {
           const sideOwned = __srvCtx.isClubOwned(tid);
-          const sideAiGen = Boolean(L.aiGenerated || (!__srvCtx.db.lineups?.[__srvCtx.lineupKey(f, tid, s)] && !sideOwned));
+          const sideAiGen = Boolean(L.aiGenerated);
           const canSeeTactics = __srvCtx.canManageClubId(req.me, tid) || (sideAiGen && !sideOwned && (f.status === "live" || f.status === "done"));
           const fmStr = L.formation || "4-3-3";
           const slotRes = __srvCtx.assignFormationSlots(fmStr, L.starters || [], L.slots, m.ctx.pos);
@@ -339,6 +343,7 @@ __srvCtx.app.get("/api/match/:id", async (req, res) => {
             logo: m.ctx.sides?.[s]?.logo || __srvCtx.teamLogo(tid),
             hasOwner: sideOwned,
             aiGenerated: sideAiGen,
+            pendingAiLineup: Boolean(L.pendingAiLineup),
             formation: fmStr,
             roles: m.ctx.roles?.[s] || L.roles || {},
             roleNames: Object.fromEntries(
@@ -387,8 +392,16 @@ __srvCtx.app.get("/api/match/:id", async (req, res) => {
       const matchCity = f.city || H?.city || "\u041C\u043E\u0441\u043A\u0432\u0430";
       const matchDate = f.gameDate || f.date || "2026-09-15";
       const matchTime = f.gameTime || f.time || "17:00";
-      const hasRich = __srvCtx.isValidRichWeather(f.weatherDetails);
-      const fallbackW = hasRich ? null : __srvCtx.calculateMatchWeather(matchCity, matchDate, matchTime);
+      let hasRich = Boolean(f.weather && __srvCtx.isValidRichWeather(f.weatherDetails) && !f.weatherDetails?.isStatistical);
+      if (!hasRich && process.env.NODE_ENV !== "test") {
+        const realW = await __srvCtx.fetchRealMatchWeather(matchCity, matchDate, matchTime).catch(() => null);
+        if (realW && !realW.isStatistical && __srvCtx.isValidRichWeather(realW)) {
+          f.weather = realW.text;
+          f.weatherShort = realW.short;
+          f.weatherDetails = realW;
+          hasRich = true;
+        }
+      }
       const stIdCtx = __srvCtx.resolveFixtureStadiumId(f);
       const stRecCtx = stIdCtx ? __srvCtx.findStadiumById(stIdCtx) : null;
       const motCtx = __srvCtx.getMatchOfTheTourInfo(f);
@@ -399,8 +412,8 @@ __srvCtx.app.get("/api/match/:id", async (req, res) => {
         stadiumId: stIdCtx,
         stadiumCapacity: stRecCtx?.capacity || m.ctx.stadiumCapacity || null,
         stadiumSurface: stRecCtx?.surface || null,
-        weather: (hasRich ? f.weather : fallbackW?.text) || m.ctx.weather || f.weather,
-        weatherDetails: hasRich ? f.weatherDetails : fallbackW,
+        weather: (hasRich ? f.weather : null) || m.ctx.weather || null,
+        weatherDetails: hasRich ? f.weatherDetails : null,
         derby: m.ctx.derby,
         motiv: m.ctx.motiv,
         isMatchOfTheTour: motCtx.isMatchOfTheTour,
@@ -427,8 +440,16 @@ __srvCtx.app.get("/api/match/:id", async (req, res) => {
     const matchCity = f.city || H?.city || "\u041C\u043E\u0441\u043A\u0432\u0430";
     const matchDate = f.gameDate || f.date || "2026-09-15";
     const matchTime = f.gameTime || f.time || "17:00";
-    const hasRich = !!(f.weather && __srvCtx.isValidRichWeather(f.weatherDetails));
-    const w = hasRich ? { text: f.weather, short: f.weatherShort, ...f.weatherDetails } : __srvCtx.calculateMatchWeather(matchCity, matchDate, matchTime);
+    let hasRich = Boolean(f.weather && __srvCtx.isValidRichWeather(f.weatherDetails) && !f.weatherDetails?.isStatistical);
+    if (!hasRich && process.env.NODE_ENV !== "test") {
+      const realW = await __srvCtx.fetchRealMatchWeather(matchCity, matchDate, matchTime).catch(() => null);
+      if (realW && !realW.isStatistical && __srvCtx.isValidRichWeather(realW)) {
+        f.weather = realW.text;
+        f.weatherShort = realW.short;
+        f.weatherDetails = realW;
+        hasRich = true;
+      }
+    }
     const stIdCtx = __srvCtx.resolveFixtureStadiumId(f);
     const stRecCtx = stIdCtx ? __srvCtx.findStadiumById(stIdCtx) : null;
     const motCtx = __srvCtx.getMatchOfTheTourInfo(f);
@@ -439,8 +460,8 @@ __srvCtx.app.get("/api/match/:id", async (req, res) => {
       stadiumId: stIdCtx,
       stadiumCapacity: stRecCtx?.capacity || null,
       stadiumSurface: stRecCtx?.surface || null,
-      weather: hasRich ? f.weather : w.text,
-      weatherDetails: hasRich ? f.weatherDetails : w,
+      weather: hasRich ? f.weather : null,
+      weatherDetails: hasRich ? f.weatherDetails : null,
       derby: dv ? dv.principled ? `\u041F\u0440\u0438\u043D\u0446\u0438\u043F\u0438\u0430\u043B\u044C\u043D\u044B\u0439 \u043C\u0430\u0442\u0447 (\u041D\u0415 \u0434\u0435\u0440\u0431\u0438): ${dv.name}. ${dv.note}` : `${dv.name}. ${dv.note}` : "\u043D\u0435\u0442",
       motiv: { home: __srvCtx.motivText(f.home, f, HName), away: __srvCtx.motivText(f.away, f, AName) },
       isMatchOfTheTour: motCtx.isMatchOfTheTour,
@@ -468,7 +489,7 @@ __srvCtx.app.get("/api/match/:id", async (req, res) => {
         for (const pid of [...(L.starters || []), ...(L.bench || [])]) usedHome.add(pid);
       }
       const sideOwned = __srvCtx.isClubOwned(tid);
-      const sideAiGen = Boolean(L.aiGenerated || (!__srvCtx.db.lineups?.[__srvCtx.lineupKey(f, tid, s)] && !sideOwned));
+      const sideAiGen = Boolean(L.aiGenerated);
       const canSeeTactics = __srvCtx.canManageClubId(req.me, tid) || (sideAiGen && !sideOwned && (f.status === "live" || f.status === "done"));
       const slotRes = __srvCtx.assignFormationSlots(L.formation || "4-3-3", L.starters || [], L.slots);
       const orderedIds = slotRes.entries.length === (L.starters || []).length
@@ -480,6 +501,7 @@ __srvCtx.app.get("/api/match/:id", async (req, res) => {
         logo: __srvCtx.teamLogo(tid),
         hasOwner: sideOwned,
         aiGenerated: sideAiGen,
+        pendingAiLineup: Boolean(L.pendingAiLineup),
         formation: L.formation || "4-3-3",
         roles: rolesObj,
         roleNames: Object.fromEntries(
@@ -611,7 +633,7 @@ __srvCtx.app.post("/api/match/:id/interview", async (req, res) => {
     const sysPrompt = `Ты — живой, эмоциональный футболист ${motm.name} (${motm.pos || "ЦП"}, клуб «${myTeamName}», возраст ${pCard?.age || 25}${pCard?.character ? `, характер: ${pCard.character}` : ""}${pCard?.nation ? `, страна: ${pCard.nation}` : ""}) в микст-зоне сразу после матча ${HName} ${hg}:${ag} ${AName} (${__srvCtx.roundLabel(f)}).
 ТВОЯ ИНДИВИДУАЛЬНАЯ МАНЕРА РЕЧИ (${motmPersona.label}): ${motmPersona.promptGuide}
 Главный тренер твоей команды: ${sideCoach?.name || "главный тренер"}${sideCoachPersona ? ` (${sideCoachPersona.label})` : ""}. Соперник: «${oppTeamName}». Итог для твоей команды: ${outcomeWord} (${hg}:${ag}).
-Твоя статистика: оценка ${motm.rating || "7.5"}, голы: ${motm.goals || 0}, ассисты: ${motm.assists || 0}, сейвы: ${motm.saves || 0}, отборы: ${motm.tackles || 0}.
+Твоя статистика: ${motm.rating != null ? `оценка ${motm.rating}, ` : ""}голы: ${motm.goals || 0}, ассисты: ${motm.assists || 0}, сейвы: ${motm.saves || 0}, отборы: ${motm.tackles || 0}.
 ${goalsList ? `Голы в матче: ${goalsList}.` : ""}
 ${frictionEvs ? `Острые/скандальные эпизоды: ${frictionEvs}.` : ""}
 ${prevHistoryLines ? `\nУЖЕ ЗАДАННЫЕ ВОПРОСЫ И ТВОИ ОТВЕТЫ В ЭТОМ ИНТЕРВЬЮ (НЕ ПОВТОРЯЙ ТЕ ЖЕ ОБОРОТЫ И МЫСЛИ!):\n${prevHistoryLines}` : ""}
@@ -1595,7 +1617,7 @@ __srvCtx.app.get("/api/player/:id/stats", async (req, res) => {
         : (mObj ? __srvCtx.computeMatchRatings(mObj, f, __srvCtx.tn(f.home), __srvCtx.tn(f.away)) : []);
       for (const r of ratingsArr) {
         const rPid = r?.playerId || r?.id;
-        if (rPid === pid && Number.isFinite(Number(r.rating))) {
+        if (rPid === pid && r.rating != null && r.rating !== "" && Number.isFinite(Number(r.rating)) && Number(r.rating) > 0) {
           matchRating = +Number(r.rating).toFixed(2);
           break;
         }

@@ -664,7 +664,19 @@ async function pgAdmin(app: any) {
     });
     ab.querySelectorAll('[data-lu]').forEach((b: any) => b.onclick = async () => {
       const l = await __cliCtx.api('/admin/lineups/' + b.dataset.lu);
-      __cliCtx.modal(['home', 'away'].map((s: any) => `<div class="row" style="gap:10px;flex-wrap:wrap">${l[s].logo ? `<img class="t-logo md" src="${l[s].logo}" alt=""/>` : ''}<h3 style="margin:0">${__cliCtx.e(l[s].team)} · ${__cliCtx.e(l[s].formation)} ${l[s].submitted ? '<span class="tag" style="background:#dcfce7;color:#166534">👤 подан</span>' : (l[s].hasOwner === false || l[s].aiGenerated ? '<span class="tag" style="background:#eff6ff;color:#1d4ed8">🤖 ИИ-состав и тактика</span>' : '<span class="tag" style="background:#fee2e2;color:#991b1b">⚠️ не подан (риск ТП)</span>')}</h3></div><p class="small"><b>Старт:</b> ${__cliCtx.e(l[s].starters.join(', '))}<br><b>Скамейка:</b> ${__cliCtx.e(l[s].bench.join(', '))}${l[s].roleSummary?.length ? `<br><b>Стандарты/капитан:</b> ${__cliCtx.e(l[s].roleSummary.join('; '))}` : ''}${l[s].plannedSubsSummary?.length ? `<br><b>Плановые замены:</b> ${__cliCtx.e(l[s].plannedSubsSummary.join('; '))}` : ''}${l[s].slotMismatches?.length ? `<br><span style="color:#b45309"><b>Перестановки в схеме:</b> ${__cliCtx.e(l[s].slotMismatches.join('; '))}</span>` : ''}</p><div class="qa small">Тактика: ${__cliCtx.e(l[s].tactics || '—')}\nРечь тренера: ${__cliCtx.e(l[s].speech || '(молчание)')}\nТренировки: ${__cliCtx.e(l[s].training || '—')}</div>`).join('<hr>'));
+      __cliCtx.modal(['home', 'away'].map((s: any) => {
+        const badge = l[s].submitted
+          ? '<span class="tag" style="background:#dcfce7;color:#166534">👤 подан</span>'
+          : l[s].pendingAiLineup && !(l[s].starters || []).length
+            ? '<span class="tag" style="background:#fffbeb;color:#92400e">⏳ ИИ сформирует перед матчем</span>'
+            : (l[s].hasOwner === false || l[s].aiGenerated
+              ? '<span class="tag" style="background:#eff6ff;color:#1d4ed8">🤖 ИИ-состав и тактика</span>'
+              : '<span class="tag" style="background:#fee2e2;color:#991b1b">⚠️ не подан (риск ТП)</span>');
+        const body = l[s].pendingAiLineup && !(l[s].starters || []).length
+          ? '<p class="small muted">Состав и тактика для клуба без владельца будут выбраны нейросетью перед началом матча.</p>'
+          : `<p class="small"><b>Старт:</b> ${__cliCtx.e((l[s].starters || []).join(', '))}<br><b>Скамейка:</b> ${__cliCtx.e((l[s].bench || []).join(', '))}${l[s].roleSummary?.length ? `<br><b>Стандарты/капитан:</b> ${__cliCtx.e(l[s].roleSummary.join('; '))}` : ''}${l[s].plannedSubsSummary?.length ? `<br><b>Плановые замены:</b> ${__cliCtx.e(l[s].plannedSubsSummary.join('; '))}` : ''}${l[s].slotMismatches?.length ? `<br><span style="color:#b45309"><b>Перестановки в схеме:</b> ${__cliCtx.e(l[s].slotMismatches.join('; '))}</span>` : ''}</p>`;
+        return `<div class="row" style="gap:10px;flex-wrap:wrap">${l[s].logo ? `<img class="t-logo md" src="${l[s].logo}" alt=""/>` : ''}<h3 style="margin:0">${__cliCtx.e(l[s].team)} · ${__cliCtx.e(l[s].formation)} ${badge}</h3></div>${body}<div class="qa small">Тактика: ${__cliCtx.e(l[s].tactics || '—')}\nРечь тренера: ${__cliCtx.e(l[s].speech || '(молчание)')}\nТренировки: ${__cliCtx.e(l[s].training || '—')}</div>`;
+      }).join('<hr>'));
     });
     ab.querySelectorAll('[data-ed]').forEach((b: any) => b.onclick = () => {
       window.openMatchScheduleModal?.(b.dataset.ed, () => re());
@@ -3893,7 +3905,7 @@ async function pgAdmin(app: any) {
 
       const sourceBadge = (src: any) => src === 'ai'
         ? `<span class="tag" style="background:#f0fdf4;color:#15803d;border-color:#86efac">🤖 ИИ-инспектор</span>`
-        : `<span class="tag" style="background:#fef3c7;color:#92400e;border-color:#fcd34d">⚠️ Предварительно (без ИИ)</span>`;
+        : `<span class="tag" style="background:#fef3c7;color:#92400e;border-color:#fcd34d">⏳ Не оценено ИИ</span>`;
 
       const renderFactorCard = (f: any) => {
         if (f.isContext) {
@@ -3947,10 +3959,10 @@ async function pgAdmin(app: any) {
                 <div class="small muted">${__cliCtx.e(h.ratingExplanation || '')}</div>
               </div>`;
             }
-            const mr = Number(h.matchRating ?? h.baseGrade ?? 7.6);
-            const gColor = mr >= 7.8 ? '#15803d' : mr < 6.0 ? '#b91c1c' : '#334155';
-            const gBg = mr >= 7.8 ? '#ecfdf5' : mr < 6.0 ? '#fef2f2' : '#f1f5f9';
-            const gBorder = mr >= 7.8 ? '#86efac' : mr < 6.0 ? '#fca5a5' : '#cbd5e1';
+            const mr = h.evalSource === 'ai' && h.matchRating != null ? Number(h.matchRating) : null;
+            const gColor = mr === null ? '#64748b' : (mr >= 7.8 ? '#15803d' : mr < 6.0 ? '#b91c1c' : '#334155');
+            const gBg = mr === null ? '#f8fafc' : (mr >= 7.8 ? '#ecfdf5' : mr < 6.0 ? '#fef2f2' : '#f1f5f9');
+            const gBorder = mr === null ? '#cbd5e1' : (mr >= 7.8 ? '#86efac' : mr < 6.0 ? '#fca5a5' : '#cbd5e1');
             return `<div style="border:1px solid var(--line);border-radius:10px;padding:12px;background:#fff">
               <div class="row sp" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
                 <div>
@@ -3966,7 +3978,7 @@ async function pgAdmin(app: any) {
                 <div class="row" style="gap:8px;align-items:center">
                   <div style="display:flex;align-items:center;gap:6px;background:${gBg};border:1px solid ${gBorder};border-radius:8px;padding:6px 10px">
                     <span class="small muted">Оценка ИИ (2–10):</span>
-                    <b style="color:${gColor};font-size:15px">${mr.toFixed(2)}</b>
+                    <b style="color:${gColor};font-size:15px">${mr !== null ? mr.toFixed(2) : '—'}</b>
                   </div>
                   <button type="button" class="btn alt sm" data-eval-fid="${h.fid}">🤖 ${h.evalSource === 'ai' ? 'Переоценить ИИ' : 'Оценить ИИ'}</button>
                 </div>
@@ -3997,10 +4009,10 @@ async function pgAdmin(app: any) {
         return `<div style="display:flex;flex-direction:column;gap:10px">
           ${list.map((h: any) => {
             const scoreTxt = `<b>${h.hg} : ${h.ag}</b>${h.pen ? ` <span class="small muted">(пен. ${h.pen[0]}:${h.pen[1]})</span>` : ''}`;
-            const vmr = Number(h.varMatchRating ?? h.varBaseGrade ?? 7.6);
-            const gColor = vmr >= 7.8 ? '#15803d' : vmr < 6.0 ? '#b91c1c' : '#1d4ed8';
-            const gBg = vmr >= 7.8 ? '#ecfdf5' : vmr < 6.0 ? '#fef2f2' : '#eff6ff';
-            const gBorder = vmr >= 7.8 ? '#86efac' : vmr < 6.0 ? '#fca5a5' : '#bfdbfe';
+            const vmr = h.varEvalSource === 'ai' && h.varMatchRating != null ? Number(h.varMatchRating) : null;
+            const gColor = vmr === null ? '#64748b' : (vmr >= 7.8 ? '#15803d' : vmr < 6.0 ? '#b91c1c' : '#1d4ed8');
+            const gBg = vmr === null ? '#f8fafc' : (vmr >= 7.8 ? '#ecfdf5' : vmr < 6.0 ? '#fef2f2' : '#eff6ff');
+            const gBorder = vmr === null ? '#cbd5e1' : (vmr >= 7.8 ? '#86efac' : vmr < 6.0 ? '#fca5a5' : '#bfdbfe');
             return `<div style="border:1px solid var(--line);border-radius:10px;padding:12px;background:#fff">
               <div class="row sp" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
                 <div>
@@ -4017,7 +4029,7 @@ async function pgAdmin(app: any) {
                 <div class="row" style="gap:8px;align-items:center">
                   <div style="display:flex;align-items:center;gap:6px;background:${gBg};border:1px solid ${gBorder};border-radius:8px;padding:6px 10px">
                     <span class="small muted">Оценка ВАР:</span>
-                    <b style="color:${gColor};font-size:15px">${vmr.toFixed(2)}</b>
+                    <b style="color:${gColor};font-size:15px">${vmr !== null ? vmr.toFixed(2) : '—'}</b>
                   </div>
                   <button type="button" class="btn alt sm" data-eval-fid="${h.fid}">🤖 ${h.varEvalSource === 'ai' ? 'Переоценить ИИ' : 'Оценить ИИ'}</button>
                 </div>
@@ -4069,17 +4081,13 @@ async function pgAdmin(app: any) {
           <tbody>
             ${filtered.map((h: any) => {
               const scoreTxt = `<b>${h.hg} : ${h.ag}</b>${h.pen ? ` <span class="small muted">(пен. ${h.pen[0]}:${h.pen[1]})</span>` : ''}`;
-              const mr = h.roleInMatch === 'head' && h.matchRating != null ? Number(h.matchRating) : null;
-              const vmr = (h.roleInMatch === 'var' || h.roleInMatch === 'avar') && h.varMatchRating != null ? Number(h.varMatchRating) : null;
-              const mrIcon = h.evalSource === 'ai' ? '🤖' : '⚠️';
-              const mrTitle = h.evalSource === 'ai' ? 'Оценка ИИ-инспектора' : 'Предварительная оценка (без ИИ)';
-              const varIcon = h.varEvalSource === 'ai' ? '🤖' : '⚠️';
-              const varTitle = h.varEvalSource === 'ai' ? 'Оценка ИИ-инспектора (ВАР)' : 'Предварительная оценка ВАР (без ИИ)';
+              const mr = h.roleInMatch === 'head' && h.evalSource === 'ai' && h.matchRating != null ? Number(h.matchRating) : null;
+              const vmr = (h.roleInMatch === 'var' || h.roleInMatch === 'avar') && h.varEvalSource === 'ai' && h.varMatchRating != null ? Number(h.varMatchRating) : null;
               const gradeTxt = mr !== null
-                ? `<b style="color:${mr >= 7.8 ? '#15803d' : mr < 6.0 ? '#b91c1c' : '#334155'}" title="${mrTitle}">${mrIcon} ${mr.toFixed(2)}</b>`
+                ? `<b style="color:${mr >= 7.8 ? '#15803d' : mr < 6.0 ? '#b91c1c' : '#334155'}" title="Оценка ИИ-инспектора">🤖 ${mr.toFixed(2)}</b>`
                 : vmr !== null
-                  ? `<b style="color:${vmr >= 7.8 ? '#15803d' : vmr < 6.0 ? '#b91c1c' : '#1d4ed8'}" title="${varTitle}">📺 ${varIcon} ${vmr.toFixed(2)}</b>`
-                  : '<span class="muted">—</span>';
+                  ? `<b style="color:${vmr >= 7.8 ? '#15803d' : vmr < 6.0 ? '#b91c1c' : '#1d4ed8'}" title="Оценка ИИ-инспектора (ВАР)">📺 🤖 ${vmr.toFixed(2)}</b>`
+                  : (h.roleInMatch === 'head' || h.roleInMatch === 'var' || h.roleInMatch === 'avar' ? '<span class="muted" title="Ожидает оценки ИИ">⏳ ИИ</span>' : '<span class="muted">—</span>');
               return `<tr>
                 <td class="l" style="white-space:nowrap">
                   <div><b>${__cliCtx.e(__cliCtx.fmtD(h.date || ''))}</b>${h.time ? ` <span class="small muted">${__cliCtx.e(h.time)}</span>` : ''}</div>
@@ -4323,7 +4331,7 @@ async function pgAdmin(app: any) {
                     <div>ЖК / матч: <b>${topSt.avgYellows ?? 0}</b> (всего ${topSt.yellows || 0})</div>
                     <div>КК / матч: <b>${topSt.avgReds ?? 0}</b> (всего ${topSt.reds || 0}) · Пен.: <b>${topSt.penalties || 0}</b></div>
                     <div>Фолы / матч: <b>${topSt.avgFouls ?? 0}</b> · Ошибки: <b style="color:${(topSt.errors || 0) > 0 ? '#b91c1c' : '#15803d'}">${topSt.errors || 0}</b></div>
-                    <div>Средняя оценка: <b style="color:${Number(topSt.avgRating || 0) >= 7.8 ? '#15803d' : (Number(topSt.avgRating || 0) > 0 && Number(topSt.avgRating) < 6.0) ? '#b91c1c' : '#334155'}">${topSt.matches > 0 ? Number(topSt.avgRating || 0).toFixed(2) : '—'}</b></div>
+                    <div>Средняя оценка: <b style="color:${topSt.avgRating != null && Number(topSt.avgRating) >= 7.8 ? '#15803d' : (topSt.avgRating != null && Number(topSt.avgRating) > 0 && Number(topSt.avgRating) < 6.0) ? '#b91c1c' : '#334155'}">${topSt.avgRating != null ? Number(topSt.avgRating).toFixed(2) : '—'}</b></div>
                   </div>
                   <div class="small muted" style="margin-top:8px;padding-top:8px;border-top:1px solid #fecaca">${__cliCtx.e(topSt.assessment || '')}</div>
                 </div>
@@ -4336,12 +4344,12 @@ async function pgAdmin(app: any) {
                     <div>ЖК / матч: <b>${weakSt.avgYellows ?? 0}</b> (всего ${weakSt.yellows || 0})</div>
                     <div>КК / матч: <b>${weakSt.avgReds ?? 0}</b> (всего ${weakSt.reds || 0}) · Пен.: <b>${weakSt.penalties || 0}</b></div>
                     <div>Фолы / матч: <b>${weakSt.avgFouls ?? 0}</b> · Ошибки: <b style="color:${(weakSt.errors || 0) > 0 ? '#b91c1c' : '#15803d'}">${weakSt.errors || 0}</b></div>
-                    <div>Средняя оценка: <b style="color:${Number(weakSt.avgRating || 0) >= 7.8 ? '#15803d' : (Number(weakSt.avgRating || 0) > 0 && Number(weakSt.avgRating) < 6.0) ? '#b91c1c' : '#334155'}">${weakSt.matches > 0 ? Number(weakSt.avgRating || 0).toFixed(2) : '—'}</b></div>
+                    <div>Средняя оценка: <b style="color:${weakSt.avgRating != null && Number(weakSt.avgRating) >= 7.8 ? '#15803d' : (weakSt.avgRating != null && Number(weakSt.avgRating) > 0 && Number(weakSt.avgRating) < 6.0) ? '#b91c1c' : '#334155'}">${weakSt.avgRating != null ? Number(weakSt.avgRating).toFixed(2) : '—'}</b></div>
                   </div>
                   <div class="small muted" style="margin-top:8px;padding-top:8px;border-top:1px solid #cbd5e1">${__cliCtx.e(weakSt.assessment || '')}</div>
                 </div>
               </div>
-              <div class="small muted" style="margin-top:8px">Обычных (средних) отработанных матчей в истории: <b>${midSt.matches || 0}</b> (среднее ЖК/матч: ${midSt.avgYellows ?? 0}, КК: ${midSt.reds || 0}, ср. оценка: ${midSt.matches > 0 ? Number(midSt.avgRating || 0).toFixed(2) : '—'}).</div>
+              <div class="small muted" style="margin-top:8px">Обычных (средних) отработанных матчей в истории: <b>${midSt.matches || 0}</b> (среднее ЖК/матч: ${midSt.avgYellows ?? 0}, КК: ${midSt.reds || 0}, ср. оценка: ${midSt.avgRating != null ? Number(midSt.avgRating).toFixed(2) : '—'}).</div>
             </div>
           </div>
 

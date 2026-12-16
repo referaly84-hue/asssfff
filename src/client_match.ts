@@ -227,11 +227,10 @@ function drawMatch(app: any, id: any) {
   <div class="meta" id="sub">${f.status === 'live' ? '<span class="live-dot"></span>Идёт матч' : f.status === 'done' ? (f.tech ? '<span class="tag" style="background:#fef2f2;color:#991b1b;border-color:#fca5a5;font-weight:700">🚫 Техническое поражение</span>' : 'Матч завершён') + (f.pen ? ` · ${(f.hg === f.ag) ? 'по пенальти' : 'серия пенальти'} ${f.pen.hg}:${f.pen.ag}` : '') : f.status === 'generating' || f.status === 'queued' ? 'Матч готовится…' : 'Матч ещё не начался'}</div>
   ${f.tech && f.note ? `<div style="margin-top:8px;font-size:13px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:6px 12px;display:inline-block">${__cliCtx.e(f.note)}</div>` : ''}
   ${__cliCtx.S.me?.role === 'admin' ? `<div style="margin-top:10px;display:flex;justify-content:center;gap:8px;flex-wrap:wrap">${f.status === 'scheduled' ? `<button id="btn_start_match" class="btn" type="button" style="cursor:pointer;font-weight:700">▶ Начать игру</button>` : ''}${!isMot ? `<button id="btn_toggle_mot_match" class="btn alt sm" type="button" style="cursor:pointer;font-weight:700;background:rgba(254,252,232,0.92);color:#854d0e;border-color:#f59e0b">⭐ Сделать матчем тура</button>` : ''}<button id="btn_tech_defeat_match" class="btn alt sm" type="button" style="cursor:pointer;color:#b91c1c;border-color:rgba(185,28,28,0.4);font-weight:700">🚫 Тех. поражение</button></div>` : ''}
-  ${c && c.weather ? `
+  ${(c && (c.weather || (c.derby && c.derby !== 'нет'))) ? `
   <div class="meta" style="margin:8px auto 0;padding:6px 12px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px;color:#0369a1;font-size:13px;max-width:100%;width:fit-content;overflow-wrap:anywhere">
-    <span>${(c.weatherDetails && c.weatherDetails.icon) || '🌤️'}</span>
-    <span><b>Погода:</b> ${__cliCtx.e(c.weather)}</span>
-    ${c.derby && c.derby !== 'нет' ? (c.derby.startsWith('Принципиальный матч (НЕ дерби)') ? ` · <span class="tag" style="margin-left:4px;background:#ede9fe;color:#5b21b6;border-color:#c4b5fd">${__cliCtx.e(c.derby.replace('Принципиальный матч (НЕ дерби): ', '').split('.')[0])}</span>` : ` · <span class="tag derby" style="margin-left:4px">${__cliCtx.e(c.derby.split('.')[0])}</span>`) : ''}
+    ${c.weather ? `<span>${(c.weatherDetails && c.weatherDetails.icon) || '🌤️'}</span><span><b>Погода:</b> ${__cliCtx.e(c.weather)}</span>` : ''}
+    ${c.derby && c.derby !== 'нет' ? `${c.weather ? ' · ' : ''}${c.derby.startsWith('Принципиальный матч (НЕ дерби)') ? `<span class="tag" style="background:#ede9fe;color:#5b21b6;border-color:#c4b5fd">${__cliCtx.e(c.derby.replace('Принципиальный матч (НЕ дерби): ', '').split('.')[0])}</span>` : `<span class="tag derby">${__cliCtx.e(c.derby.split('.')[0])}</span>`}` : ''}
   </div>` : ''}
 </div>
 ${isMot ? `
@@ -270,7 +269,7 @@ ${!f.tech && motm && motmPlayer ? `
       <b style="font-size:16px">${__cliCtx.e(motmPlayer.name)}</b>
       <span class="tag">${__cliCtx.e(motmPlayer.pos)} · ${__cliCtx.e(motmPlayer.team || motmPlayer.teamName || '')}</span>
     </div>
-    <div class="motm-rating" title="Оценка за матч">${motmPlayer.rating}</div>
+    <div class="motm-rating" title="Оценка за матч">${motmPlayer.rating != null ? motmPlayer.rating : '—'}</div>
   </div>
   <div style="margin-top:8px;font-size:13.5px;color:var(--ink)">${__cliCtx.e(motm.headline || motm.interview?.headline || '')}</div>
 </div>` : ''}
@@ -1176,7 +1175,7 @@ function paintMatch() {
           <h2 style="margin:0">${__cliCtx.e(p.name)}</h2>
           <span class="tag">${__cliCtx.e(p.pos)} · ${__cliCtx.e(p.team || p.teamName || '')}</span>
         </div>
-        <div class="motm-rating" title="Оценка">${p.rating}</div>
+        <div class="motm-rating" title="Оценка">${p.rating != null ? p.rating : '—'}</div>
       </div>
       <p style="margin:10px 0 0;font-size:14px;color:var(--ink)">${__cliCtx.e(motm.headline || motm.interview?.headline || '')}</p>
       <div class="row" style="margin-top:10px;gap:8px">
@@ -1422,12 +1421,15 @@ function paintMatch() {
       const coachData = M.coaches?.[s];
       const coachInfo = coachData?.coach;
 
-      const isAiClubLineup = !!(sideLineup.aiGenerated || sideLineup.hasOwner === false);
+      const isPendingAi = !!(sideLineup.pendingAiLineup && !sideLineup.starters?.length);
+      const isAiClubLineup = !isPendingAi && !!(sideLineup.aiGenerated || sideLineup.hasOwner === false);
       return `<div class="panel">
         <div class="row" style="margin-bottom:12px;flex-wrap:wrap;gap:8px">
           ${logo ? `<img class="t-logo md" src="${logo}" alt=""/>` : ''}
           <h3 style="margin:0">${__cliCtx.e(sideLineup.name)} · ${__cliCtx.e(sideLineup.formation)}</h3>
-          ${isAiClubLineup ? `<span class="tag sm" style="background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe;font-weight:700" title="Клуб без владельца — состав и тактику выбрал ИИ">🤖 Состав и тактика ИИ</span>` : ''}
+          ${isPendingAi
+            ? `<span class="tag sm" style="background:#fffbeb;color:#92400e;border-color:#fcd34d;font-weight:700" title="Клуб без владельца — ИИ выберет состав и тактику перед стартом матча">⏳ ИИ сформирует состав перед матчем</span>`
+            : (isAiClubLineup ? `<span class="tag sm" style="background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe;font-weight:700" title="Клуб без владельца — состав и тактику выбрал ИИ">🤖 Состав и тактика ИИ</span>` : '')}
         </div>
         ${(coachInfo || (Array.isArray(M.staffBans?.[s]) && M.staffBans[s].length)) ? `
         <div style="background:rgba(255,255,255,0.03);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px">
@@ -1448,13 +1450,13 @@ function paintMatch() {
               : ` <span class="tag" style="font-size:10.5px;${isForced ? 'background:#fffbeb;color:#b45309;border-color:#fcd34d' : 'background:#eff6ff;color:#1e40af;border-color:#bfdbfe'}" title="${isForced ? 'Предупреждение по роли в схеме (ВР/поле или ЦЗ↔ЦФ)' : 'Смена/адаптация роли в схеме (оценка по профилю)'}">в схеме: ${__cliCtx.e(p.slotPos)}</span>`)
             : '';
           return `<div>${__cliCtx.clientPosBadgeHtml(p, 'min-width:32px;display:inline-block;text-align:center')} ${__cliCtx.e(p.name)}${capBadge}${slotBadge}${p.loan ? ` <span class="muted small">(из «${__cliCtx.e(p.loan)}»)</span>` : ''}</div>`;
-        }).join('') : '<div class="muted small">Стартовый состав уточняется ближе к игре.</div>'}
+        }).join('') : `<div class="muted small">${isPendingAi ? 'Состав и тактика для клуба без владельца будут выбраны нейросетью перед началом матча.' : 'Стартовый состав уточняется ближе к игре.'}</div>`}
         <h4 style="margin-top:14px;margin-bottom:6px">Запасные</h4>
         <div class="muted small">${sideLineup.bench?.length ? sideLineup.bench.map((p: any) => {
           const ps = M.stats?.players?.[p.id];
           const cardBadge = ps ? `${ps.yc > 0 ? ' 🟨'.repeat(Math.min(2, ps.yc)) : ''}${ps.rc > 0 ? ' 🟥' : ''}` : '';
           return `${__cliCtx.e(p.name)}${cardBadge}`;
-        }).join(', ') : 'Запасные не заявлены'}</div>
+        }).join(', ') : (isPendingAi ? 'Запасные будут определены ИИ перед стартом матча.' : 'Запасные не заявлены')}</div>
         ${(() => {
           const r = sideLineup.roles || {};
           const rNames = sideLineup.roleNames || {};
@@ -1987,7 +1989,7 @@ function renderSoccerPitch11(players: any, coach: any, formation: any, extra: an
   const pCard = (p: any) => {
     if (!p) return '<div class="pitch-player" style="visibility:hidden"></div>';
     const tLogo = p.teamLogo || __cliCtx.teamLogo(p.team);
-    const rat = p.rating ? (+p.rating).toFixed(1) : (p.avgRating ? (+p.avgRating).toFixed(1) : '7.5');
+    const rat = p.rating != null && Number(p.rating) > 0 ? (+p.rating).toFixed(1) : (p.avgRating != null && Number(p.avgRating) > 0 ? (+p.avgRating).toFixed(1) : '—');
     const statText = p.stat || (p.g ? `${p.g}Г ${p.a || 0}П` : (p.sv ? `${p.sv} сейвов` : (p.tk ? `${p.tk} отб.` : '')));
     const dispPos = p.slotPos && p.pos && String(p.slotPos).toUpperCase() !== String(p.pos).toUpperCase() ? `${p.slotPos} (${p.pos})` : (p.slotPos || p.pos);
     const torBadge = p.torCount > 0 ? `<div style="font:700 9.5px Onest,system-ui,sans-serif;background:rgba(13,47,33,0.82);color:#fde68a;padding:1px 5px;border-radius:4px;margin-top:2px" title="Попаданий в сборную тура за сезон">⭐ ${p.torCount}× сб. тура</div>` : '';
@@ -2052,7 +2054,7 @@ function renderSoccerPitch11(players: any, coach: any, formation: any, extra: an
       ${playersWithReasons.map((p: any) => {
         const dispPos = p.slotPos || p.pos;
         const tLogo = p.teamLogo || __cliCtx.teamLogo(p.team);
-        const rat = p.rating ? (+p.rating).toFixed(1) : '7.5';
+        const rat = p.rating != null && Number.isFinite(+p.rating) && +p.rating > 0 ? (+p.rating).toFixed(1) : '—';
         return `<div style="display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--soft)">
           ${tLogo ? `<img src="${tLogo}" alt="" style="width:22px;height:22px;object-fit:contain;flex-shrink:0;margin-top:2px"/>` : ''}
           <div style="flex:1;min-width:0">

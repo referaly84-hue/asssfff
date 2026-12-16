@@ -1301,7 +1301,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
         }));
 
     const sortedRatings = [...ratingsSource]
-      .filter((r) => r && Number.isFinite(Number(r.rating)))
+      .filter((r) => r && r.rating != null && r.rating !== "" && Number.isFinite(Number(r.rating)) && Number(r.rating) > 0)
       .sort((a, b) => Number(b.rating) - Number(a.rating));
 
     const fmtRatingRow = (r: any) => {

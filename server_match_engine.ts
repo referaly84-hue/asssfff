@@ -3880,8 +3880,7 @@ async function finish(id, opts: { recovery?: boolean } = {}) {
   const HName = __srvCtx.sideDisplayName(f, "home"), AName = __srvCtx.sideDisplayName(f, "away");
   const cH = __srvCtx.getCoachForTeam(f.home), cA = __srvCtx.getCoachForTeam(f.away);
   if (!(isRecovery && Array.isArray(m.ratings) && m.ratings.length > 0)) {
-    const skipFinishRatingsLLM = !m.light && !m.fallback && Number(f.aiCalls || 0) > 0;
-    const aiRatingRes = await __srvCtx.computeMatchRatingsWithAI(m, f, HName, AName, { skipLLM: skipFinishRatingsLLM });
+    const aiRatingRes = await __srvCtx.computeMatchRatingsWithAI(m, f, HName, AName, { skipLLM: false });
     m.ratings = aiRatingRes.ratings;
     m.ratingsSource = aiRatingRes.source;
     if (aiRatingRes.aiMotmId) m.aiMotmId = aiRatingRes.aiMotmId;

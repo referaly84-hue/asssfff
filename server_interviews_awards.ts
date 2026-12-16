@@ -340,9 +340,9 @@ function getMatchMotm(match, fixture, homeName, awayName, coachHome, coachAway) 
   const ag = Number(fixture?.ag ?? match?.stats?.teams?.away?.g ?? 0);
   const winTid = hg > ag ? fixture?.home : (ag > hg ? fixture?.away : null);
   const aiMotmId = match?.aiMotmId ? String(match.aiMotmId) : "";
-  const topRating = ratings.reduce((mx, r) => Math.max(mx, Number(r?.rating || 0)), 0);
+  const topRating = ratings.reduce((mx, r) => Math.max(mx, r?.rating != null ? Number(r.rating) : 0), 0);
   const best = [...ratings].sort((a, b) =>
-    b.rating - a.rating ||
+    (b.rating ?? -1) - (a.rating ?? -1) ||
     (aiMotmId && Math.abs(Number(b.rating || 0) - topRating) <= 0.1 ? ((String(b.playerId) === aiMotmId ? 1 : 0) - (String(a.playerId) === aiMotmId ? 1 : 0)) : 0) ||
     b.goals - a.goals ||
     b.assists - a.assists ||
@@ -719,7 +719,7 @@ async function generateMatchInterviewsWithAI(params: {
 - Тренер «${awayName}» (до и после матча): ${baseObj.preMatch.away.coachName} | характер: ${coachAway?.temperament || "уравновешенный"} | архетип: ${cAwayPersona.label}. ${cAwayPersona.promptGuide}
 - Игрок «${homeName}» в перерыве: ${baseObj.halftime.home.playerName} (${baseObj.halftime.home.pos}${htHomeCard?.age ? `, ${htHomeCard.age} л.` : ""}${htHomeCard?.character ? `, характер: ${htHomeCard.character}` : ""}) | архетип: ${htHomePersona.label}. ${htHomePersona.promptGuide}
 - Игрок «${awayName}» в перерыве: ${baseObj.halftime.away.playerName} (${baseObj.halftime.away.pos}${htAwayCard?.age ? `, ${htAwayCard.age} л.` : ""}${htAwayCard?.character ? `, характер: ${htAwayCard.character}` : ""}) | архетип: ${htAwayPersona.label}. ${htAwayPersona.promptGuide}
-- Лучший игрок матча (MOTM, после матча): ${baseObj.motm?.playerName || baseObj.halftime.home.playerName} (${baseObj.motm?.teamName || homeName}, поз. ${baseObj.motm?.pos || "ЦП"}${motmCard?.age ? `, ${motmCard.age} л.` : ""}, оценка ${baseObj.motm?.rating || "7.6"}, голы ${prelimMotm?.goals || 0}, ассисты ${prelimMotm?.assists || 0}, сейвы ${prelimMotm?.saves || 0}, отборы ${prelimMotm?.tackles || 0}${motmCard?.character ? `, характер: ${motmCard.character}` : ""}) | архетип: ${motmPersona.label}. ${motmPersona.promptGuide}
+- Лучший игрок матча (MOTM, после матча): ${baseObj.motm?.playerName || baseObj.halftime.home.playerName} (${baseObj.motm?.teamName || homeName}, поз. ${baseObj.motm?.pos || "ЦП"}${motmCard?.age ? `, ${motmCard.age} л.` : ""}${baseObj.motm?.rating != null ? `, оценка ${baseObj.motm.rating}` : ""}, голы ${prelimMotm?.goals || 0}, ассисты ${prelimMotm?.assists || 0}, сейвы ${prelimMotm?.saves || 0}, отборы ${prelimMotm?.tackles || 0}${motmCard?.character ? `, характер: ${motmCard.character}` : ""}) | архетип: ${motmPersona.label}. ${motmPersona.promptGuide}
 
 БОЛЕВЫЕ ТОЧКИ МАТЧА (ИСПОЛЬЗУЙ ДЛЯ ОСТРЫХ ВОПРОСОВ ПО СИТУАЦИИ, А НЕ В КАЖДОМ ПУНКТЕ):
 ${painPoints.length ? painPoints.map((h) => `- ${h}`).join("\n") : `- Обычная боевая игра без явных скандалов: сочетай предметные футбольные вопросы и редкую журнальную колкость.`}
@@ -1240,7 +1240,7 @@ function collectRoundAwardsData(round: any, comp: any, fixtures: any[], matchesM
         team: tObj.name || r.team || __srvCtx.tn(tid),
         teamId: tid,
         teamLogo: tObj.logo || __srvCtx.teamLogo(tid),
-        rating: +Number(r.rating || 6.5).toFixed(1),
+        rating: (r.rating != null && r.rating !== "" && Number.isFinite(Number(r.rating)) && Number(r.rating) > 0) ? +Number(r.rating).toFixed(1) : null,
         g, a, sv, tk, cs, xg, sh, yc, rc,
         min: Number(r.min ?? ps.min ?? 90),
         stat: statParts.join(" · "),
@@ -1256,7 +1256,7 @@ function collectRoundAwardsData(round: any, comp: any, fixtures: any[], matchesM
         isDerby: Boolean(derby)
       };
       const prev = byPid.get(pid);
-      if (!prev || item.rating > prev.rating) byPid.set(pid, item);
+      if (!prev || (item.rating ?? -1) > (prev.rating ?? -1)) byPid.set(pid, item);
     }
 
     const stH = f.st?.teams?.home || m?.stats?.teams?.home || {};
@@ -1542,7 +1542,7 @@ async function ensureRoundAwardsWithAI(
     const playerLines = candidates.map((p: any) => {
       const rankCtx = p.teamRank && p.oppRank ? ` (#${p.teamRank} vs #${p.oppRank})` : "";
       const altTxt = Array.isArray(p.altPositions) && p.altPositions.length ? ` (альт:${p.altPositions.join(",")})` : "";
-      return `${p.pid} | ${p.name} | ${p.team} [${p.teamId}] | ${p.matchScore}${rankCtx} | поз:${p.pos}${altTxt} | мин:${p.min} | Г:${p.g} П:${p.a} xG:${p.xg} уд:${p.sh} отб:${p.tk} сейв:${p.sv} сух:${p.cs} ЖК:${p.yc} КК:${p.rc} | индекс:${p.rating}`;
+      return `${p.pid} | ${p.name} | ${p.team} [${p.teamId}] | ${p.matchScore}${rankCtx} | поз:${p.pos}${altTxt} | мин:${p.min} | Г:${p.g} П:${p.a} xG:${p.xg} уд:${p.sh} отб:${p.tk} сейв:${p.sv} сух:${p.cs} ЖК:${p.yc} КК:${p.rc} | оценка:${p.rating != null ? p.rating : "нет оценки ИИ"}`;
     });
 
     const compTitle = __srvCtx.compOf(comp)?.name || comp;
@@ -1787,10 +1787,15 @@ function collectMonthAwardsData(month: string, comp: string, fixtures: any[], ma
         teamId: tid,
         teamLogo: tObj.logo || __srvCtx.teamLogo(tid),
         ratingSum: 0,
+        ratedCount: 0,
         count: 0,
         g: 0, a: 0, sv: 0, tk: 0, cs: 0, min: 0
       };
-      cur.ratingSum += Number(r.rating || 6.5);
+      const rVal = r.rating != null && r.rating !== "" ? Number(r.rating) : NaN;
+      if (Number.isFinite(rVal) && rVal > 0) {
+        cur.ratingSum += rVal;
+        cur.ratedCount += 1;
+      }
       cur.count += 1;
       cur.g += Number(r.goals ?? ps.g ?? 0);
       cur.a += Number(r.assists ?? ps.a ?? 0);
@@ -1829,7 +1834,7 @@ function collectMonthAwardsData(month: string, comp: string, fixtures: any[], ma
   }
   const byPid = new Map<string, any>();
   const list = [...aggMap.values()].map((p) => {
-    const avgRating = +(p.ratingSum / Math.max(1, p.count)).toFixed(2);
+    const avgRating = p.ratedCount > 0 ? +(p.ratingSum / p.ratedCount).toFixed(2) : null;
     const statParts: string[] = [];
     if (p.g > 0) statParts.push(`${p.g}Г`);
     if (p.a > 0) statParts.push(`${p.a}П`);
@@ -2008,7 +2013,7 @@ async function ensureMonthAwardsWithAI(
       .map((c: any) => `${c.tid} | ${c.teamName} | тренер: ${c.coach?.name || "Главный тренер"} | ${c.w}В ${c.d}Н ${c.l}П | мячи ${c.gf}:${c.ga} | очки:${c.pts}`);
     const playerLines = candidates.map((p: any) => {
       const altTxt = Array.isArray(p.altPositions) && p.altPositions.length ? ` (альт:${p.altPositions.join(",")})` : "";
-      return `${p.pid} | ${p.name} | ${p.team} [${p.teamId}] | поз:${p.pos}${altTxt} | игр:${p.count} мин:${p.min} | Г:${p.g} П:${p.a} сейв:${p.sv} сух:${p.cs} отб:${p.tk} | ср.оценка:${p.avgRating}`;
+      return `${p.pid} | ${p.name} | ${p.team} [${p.teamId}] | поз:${p.pos}${altTxt} | игр:${p.count} мин:${p.min} | Г:${p.g} П:${p.a} сейв:${p.sv} сух:${p.cs} отб:${p.tk} | ср.оценка:${p.avgRating != null ? p.avgRating : "нет оценки ИИ"}`;
     });
     const compTitle = __srvCtx.compOf(comp)?.name || comp;
     const sysPrompt = `Ты — главный футбольный эксперт и председатель жюри премии ${compTitle} по итогам ${periodLabel}.

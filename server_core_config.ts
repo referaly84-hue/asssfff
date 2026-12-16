@@ -928,16 +928,6 @@ function buildMatchFormatPeriods(mf: ReturnType<typeof resolveMatchFormat>, _six
   return periods;
 }
 
-function ratingHashOffset(key: string) {
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i++) {
-    h ^= key.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const u = (h >>> 0) % 1000 / 999;
-  return +(u * 0.36 - 0.16).toFixed(2);
-}
-
 function computeMatchRatings(match, fixture, homeName, awayName) {
   if (fixture?.tech) return [];
   const ctx = match?.ctx;
@@ -1022,62 +1012,10 @@ function computeMatchRatings(match, fixture, homeName, awayName) {
     const tk = Number(ps.tk || 0);
     const isGkPos = pos === "ВР" || slotPos === "ВР";
     const sv = isGkPos ? Number(ps.sv || 0) : 0;
-    const ff = Number(ps.ff || 0);
-    const fa = Number(ps.fa || 0);
     const yc = Number(ps.yc || 0);
     const rc = Number(ps.rc || 0);
     const cs = isGkPos ? Number(ps.cs || 0) : 0;
-    const og = ownGoalCount[pid] || 0;
-    const touches = touchCount[pid] || 0;
-    const misses = bigMissCount[pid] || 0;
 
-    const teamGF = side === "away" ? awayScore : homeScore;
-    const teamGA = side === "away" ? homeScore : awayScore;
-    const minScale = __srvCtx.clamp(effMin / 90, isLive ? 0.02 : 0.15, 1);
-
-    let score = (isLive && effMin < 20) ? 6.3 : (effMin < 20 ? 6.15 : effMin < 45 ? 6.25 : 6.35);
-
-    // Командный результат
-    if (teamGF > teamGA) score += (teamGF - teamGA >= 2 ? 0.35 : 0.25) * minScale;
-    else if (teamGF === teamGA) score += 0.05 * minScale;
-    else score -= (teamGA - teamGF >= 2 ? 0.32 : 0.18) * minScale;
-
-    // Вклад по позиции и обороне
-    const isGk = pos === "ВР" || slotPos === "ВР";
-    const isDef = ["ЦЗ", "ЛЗ", "ПЗ"].includes(pos) || ["ЦЗ", "ЛЗ", "ПЗ"].includes(slotPos);
-    const isDm = pos === "ОП" || slotPos === "ОП";
-
-    if (isGk) {
-      if (cs === 1 || (teamGA === 0 && effMin >= 60)) score += 0.75;
-      score += Math.min(2.2, sv * 0.28);
-      score -= teamGA * 0.24 * minScale;
-    } else if (isDef) {
-      if (teamGA === 0 && effMin >= 45) score += 0.45;
-      score -= Math.max(0, teamGA - 1) * 0.16 * minScale;
-    } else if (isDm) {
-      if (teamGA === 0 && effMin >= 45) score += 0.2;
-    }
-
-    // Результативные действия и активность
-    if (g > 0) {
-      score += 1.15 + (g - 1) * 0.95 + (isDef || isDm ? 0.2 : 0);
-    }
-    if (a > 0) score += a * 0.72;
-    score += Math.min(0.48, sh * 0.08 + xg * 0.36);
-    if (xg >= 0.65 && g === 0) score -= 0.16;
-    score -= Math.min(0.3, misses * 0.12);
-    score += Math.min(0.88, tk * 0.24);
-    score += Math.min(0.46, touches * 0.08);
-    score += Math.min(0.3, fa * 0.07);
-    score -= Math.min(0.48, ff * 0.09);
-    score -= yc * 0.25;
-    score -= rc * 1.35;
-    score -= og * 0.95;
-
-    // Небольшая детерминированная вариация, чтобы оценки не сливались в одинаковые числа
-    score += ratingHashOffset(`${fixture?.id || "m"}:${pid}`);
-
-    const finalRating = +__srvCtx.clamp(score, 4.0, 10.0).toFixed(1);
     ratings.push({
       playerId: pid,
       id: pid,
@@ -1088,7 +1026,8 @@ function computeMatchRatings(match, fixture, homeName, awayName) {
       teamId: tid,
       side,
       min: Math.round(effMin),
-      rating: finalRating,
+      rating: null,
+      source: "unavailable",
       goals: g,
       assists: a,
       saves: sv,
@@ -1102,7 +1041,7 @@ function computeMatchRatings(match, fixture, homeName, awayName) {
   }
 
   ratings.sort((a, b) =>
-    b.rating - a.rating ||
+    (b.rating ?? -1) - (a.rating ?? -1) ||
     b.goals - a.goals ||
     b.assists - a.assists ||
     b.saves - a.saves ||
@@ -1141,7 +1080,11 @@ function mergeMatchRatingsResult(baseRatings: any[], res: any) {
         source: "ai"
       };
     }
-    return base;
+    return {
+      ...base,
+      rating: null,
+      source: "unavailable"
+    };
   });
 
   const aiMotmRaw = String(res?.motmId || res?.motm_id || "").trim();
@@ -1167,7 +1110,7 @@ function mergeMatchRatingsResult(baseRatings: any[], res: any) {
     : null;
 
   merged.sort((a, b) =>
-    b.rating - a.rating ||
+    (b.rating ?? -1) - (a.rating ?? -1) ||
     (aiMotmId ? ((String(b.playerId) === aiMotmId ? 1 : 0) - (String(a.playerId) === aiMotmId ? 1 : 0)) : 0) ||
     b.goals - a.goals ||
     b.assists - a.assists ||
@@ -1178,7 +1121,7 @@ function mergeMatchRatingsResult(baseRatings: any[], res: any) {
 
   return {
     ratings: merged,
-    source: aiApplied > 0 ? "ai" : "formula",
+    source: aiApplied > 0 ? "ai" : "unavailable",
     aiMotmId,
     aiMotmInterview
   };
@@ -1187,16 +1130,17 @@ function mergeMatchRatingsResult(baseRatings: any[], res: any) {
 async function computeMatchRatingsWithAI(match, fixture, homeName, awayName, opts: { skipLLM?: boolean } = {}) {
   const baseRatings = computeMatchRatings(match, fixture, homeName, awayName);
   if (!baseRatings.length) {
-    return { ratings: baseRatings, source: "formula", aiMotmId: null };
+    return { ratings: baseRatings, source: "unavailable", aiMotmId: null, aiMotmInterview: null };
   }
   if (match?.aiMatchRatings && Array.isArray(match.aiMatchRatings.ratings) && match.aiMatchRatings.ratings.length > 0) {
     const precomputed = mergeMatchRatingsResult(baseRatings, match.aiMatchRatings);
-    if (precomputed.source === "ai") {
+    const allRated = precomputed.ratings.every((r: any) => r.rating != null);
+    if (precomputed.source === "ai" && (opts?.skipLLM || allRated)) {
       return precomputed;
     }
   }
   if (opts?.skipLLM || !__srvCtx.hasLLM()) {
-    return { ratings: baseRatings, source: "formula", aiMotmId: null };
+    return { ratings: baseRatings, source: "unavailable", aiMotmId: null, aiMotmInterview: null };
   }
   const ctx = match?.ctx || {};
   const events = Array.isArray(match?.events) ? match.events : [];
@@ -1293,10 +1237,10 @@ ${playerLines.join("\n")}`;
     );
     return mergeMatchRatingsResult(baseRatings, res);
   } catch (e: any) {
-    console.error("ИИ-оценки матча не получены, использован запасной расчёт:", e?.message || e);
+    console.error("ИИ-оценки матча не получены (оценки оставлены пустыми без формулы):", e?.message || e);
     return {
       ratings: baseRatings,
-      source: "formula",
+      source: "unavailable",
       aiMotmId: null,
       aiMotmInterview: null,
       aiError: String(e?.message || e)

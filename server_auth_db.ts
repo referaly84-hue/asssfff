@@ -999,15 +999,7 @@ function load() {
   }
   if (!__srvCtx.db.dailyWeather) __srvCtx.db.dailyWeather = {};
   for (const [k, v] of Object.entries(__srvCtx.db.dailyWeather)) {
-    if (!__srvCtx.isValidRichWeather(v)) delete __srvCtx.db.dailyWeather[k];
-  }
-  if (!__srvCtx.db.settings?.campTournamentClimateV2) {
-    for (const [dwKey, dwVal] of Object.entries(__srvCtx.db.dailyWeather)) {
-      const dwCity = String((dwVal as any)?.city || dwKey.split("_")[0] || "").trim();
-      if (dwCity && (__srvCtx.CLIMATE_DATA[dwCity] || (dwVal as any)?.isStatistical)) {
-        delete __srvCtx.db.dailyWeather[dwKey];
-      }
-    }
+    if (!__srvCtx.isValidRichWeather(v) || (v as any)?.isStatistical) delete __srvCtx.db.dailyWeather[k];
   }
   for (const t of __srvCtx.db.teams || []) {
     const geo = __srvCtx.ALL_TEAMS_GEO[t.name];
@@ -1032,18 +1024,10 @@ function load() {
   }
   if (!__srvCtx.db.foreignOffers) __srvCtx.db.foreignOffers = [];
   for (const f of __srvCtx.db.fixtures || []) {
-    const needRefreshForClimate = !__srvCtx.db.settings?.campTournamentClimateV2 && f.status === "scheduled" && (f.neutralField || String(f.comp || "").startsWith("tournament_") || (f.city && __srvCtx.CLIMATE_DATA[f.city]));
-    let needWarmCityDoneRepair = false;
-    if (!__srvCtx.db.settings?.campTournamentClimateDoneRepairV1 && f.city && __srvCtx.CLIMATE_DATA[f.city] && (f.neutralField || String(f.comp || "").startsWith("tournament_"))) {
-      const mIdx = Math.max(0, Math.min(11, (parseInt(String(f.gameDate || f.date || "").slice(5, 7), 10) || 1) - 1));
-      const cMin = __srvCtx.CLIMATE_DATA[f.city]?.months?.[mIdx]?.tMin;
-      const curTemp = Number(f.weatherDetails?.temp);
-      if (Number.isFinite(cMin) && (!Number.isFinite(curTemp) || curTemp < cMin - 1)) {
-        needWarmCityDoneRepair = true;
-      }
-    }
-    if (!f.weather || !__srvCtx.isValidRichWeather(f.weatherDetails) || needRefreshForClimate || needWarmCityDoneRepair) {
-      __srvCtx.assignFixtureWeather(f);
+    if (f.weatherDetails?.isStatistical || f.weatherDetails?.source === "climate") {
+      f.weather = "";
+      f.weatherShort = "";
+      f.weatherDetails = null;
     }
   }
   if (__srvCtx.db.settings) {

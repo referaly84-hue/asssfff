@@ -3,11 +3,14 @@ import { describe, it } from "node:test";
 import {
   assignFormationSlots,
   computeLoanUntil,
+  computeMatchRatings,
+  computeMatchRatingsWithAI,
   determineSuperCupTeams,
   evaluatePositionFit,
   formationSlots,
   getAvailableSeasons,
   getCupWinnerForSeason,
+  getLineup,
   getPreviousSeason,
   getSuperCupVenue,
   getTableForSeason,
@@ -230,3 +233,48 @@ describe("Budget & club bank calculations", () => {
     assert.equal(summary.goals[0].savedAmount, 2_500_000);
   });
 });
+
+describe("No formula ratings or deterministic bot lineups", () => {
+  it("computeMatchRatings returns null rating and unavailable source when AI rating is absent", () => {
+    const sampleMatch = {
+      stats: {
+        players: {
+          p_a: { pid: "p_a", n: "Игрок А", t: "t_home", pos: "ЦФ", g: 2, a: 0, sv: 0, tk: 1, yc: 0, rc: 0, min: 90, started: true },
+          p_b: { pid: "p_b", n: "Игрок Б", t: "t_away", pos: "ВР", g: 0, a: 0, sv: 4, tk: 0, yc: 0, rc: 0, min: 90, started: true },
+        },
+        teams: { home: { g: 2 }, away: { g: 0 } },
+      },
+    };
+    const sampleFixture = { id: "fx_test_ratings", home: "t_home", away: "t_away", hg: 2, ag: 0 };
+    const rows = computeMatchRatings(sampleMatch, sampleFixture, "Хозяева", "Гости");
+    assert.equal(rows.length, 2);
+    for (const r of rows) {
+      assert.equal(r.rating, null);
+      assert.equal(r.source, "unavailable");
+    }
+  });
+
+  it("computeMatchRatingsWithAI does not synthesize formula ratings when LLM is skipped or unavailable", async () => {
+    const sampleMatch = {
+      stats: {
+        players: {
+          p_a: { pid: "p_a", n: "Игрок А", t: "t_home", pos: "ЦФ", g: 1, a: 1, sv: 0, tk: 0, yc: 0, rc: 0, min: 90, started: true },
+        },
+        teams: { home: { g: 1 }, away: { g: 0 } },
+      },
+    };
+    const sampleFixture = { id: "fx_test_ai_ratings", home: "t_home", away: "t_away", hg: 1, ag: 0 };
+    const res = await computeMatchRatingsWithAI(sampleMatch, sampleFixture, "Хозяева", "Гости", { skipLLM: true });
+    assert.equal(res.source, "unavailable");
+    assert.equal(res.ratings[0]?.rating, null);
+  });
+
+  it("getLineup returns pendingAiLineup for an unowned club without a saved lineup", () => {
+    const fx = { id: "__test_fx_pending_ai__", home: "__nonexistent_bot_club__", away: "__nonexistent_bot_club_2__", comp: "rpl" };
+    const lineup = getLineup(fx, fx.home, "h");
+    assert.equal(lineup.pendingAiLineup, true);
+    assert.equal(lineup.aiGenerated, false);
+    assert.deepEqual(lineup.starters, []);
+  });
+});
+

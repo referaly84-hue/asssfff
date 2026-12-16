@@ -772,7 +772,7 @@ export function buildRefereeControversyPlan(ctx: any, f?: any): RefereeControver
   const appealRoll = rFn();
 
   const supportsVar = ctx?.supportsVar !== undefined ? !!ctx.supportsVar : !!ctx?.refereeCrew?.var;
-  const refRating = Number(ctx?.refereeCrew?.head?.rating || 7.6);
+  const refRating = Number(ctx?.refereeCrew?.head?.rating || 0);
   const lowRatedRef = refRating > 0 && refRating < 7.15;
   const intenseMatch = !!(ctx?.isDerby || ctx?.isRivalry || ctx?.isFinal);
 

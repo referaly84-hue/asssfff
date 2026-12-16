@@ -891,7 +891,40 @@ async function buildCtx(f) {
   const matchWeatherCity = String(f.city || (isFinal && f.comp === "cup" ? "\u041C\u043E\u0441\u043A\u0432\u0430" : H?.city) || "\u041C\u043E\u0441\u043A\u0432\u0430").trim();
   ctx.weather = await __srvCtx.weather({ city: matchWeatherCity }, f.date, f.time);
   await ensureFixtureLogisticsAiImpact(__srvCtx.getLogisticsCtx(), f, ctx.weather);
-  const usedAcrossIntra = new Set<string>();
+  const cH = __srvCtx.getCoachForTeam(f.home), cA = __srvCtx.getCoachForTeam(f.away);
+  const sH = __srvCtx.getStaffForTeam(f.home), sA = __srvCtx.getStaffForTeam(f.away);
+  ctx.coaches = {
+    home: { coach: cH, staff: sH },
+    away: { coach: cA, staff: sA }
+  };
+  const comp = f.comp;
+  const isLeagueMatch = __srvCtx.compOf(comp)?.type === "league";
+  const formatStandingRow = (r: any, leagueLabel?: string) =>
+    `${r.pos}-\u0435 \u043C\u0435\u0441\u0442\u043E${leagueLabel ? ` (${leagueLabel})` : ""} (${r.pts} \u043E\u0447\u043A., ${r.p} \u0438\u0433\u0440, ${r.w}\u0412 ${r.d}\u041D ${r.l}\u041F, \u043C\u044F\u0447\u0438 ${r.gf}-${r.ga}, \u0440\u0430\u0437\u043D\u0438\u0446\u0430 ${r.gd >= 0 ? "+" + r.gd : r.gd}, \u0444\u043E\u0440\u043C\u0430: ${r.form || "\u2014"}, \u0437\u043E\u043D\u0430: ${r.zoneLabel || "\u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0430 \u0442\u0430\u0431\u043B\u0438\u0446\u044B"})`;
+  let ctxHomePos: number | null = null;
+  let ctxAwayPos: number | null = null;
+  if (isLeagueMatch) {
+    const rows = __srvCtx.table(comp, f.date);
+    const rH = rows.find((x) => x.id === f.home);
+    const rA = rows.find((x) => x.id === f.away);
+    if (rH && rH.p >= 2) ctxHomePos = rH.pos;
+    if (rA && rA.p >= 2) ctxAwayPos = rA.pos;
+    ctx.tableStandings = {
+      home: rH ? formatStandingRow(rH) : `${lpH.name} \u2014 \u043D\u0430\u0447\u0430\u043B\u043E \u0442\u0443\u0440\u043D\u0438\u0440\u0430`,
+      away: rA ? formatStandingRow(rA) : `${lpA.name} \u2014 \u043D\u0430\u0447\u0430\u043B\u043E \u0442\u0443\u0440\u043D\u0438\u0440\u0430`
+    };
+  } else {
+    const rowsH = lpH.compId ? __srvCtx.table(lpH.compId, f.date) : [];
+    const rowsA = lpA.compId ? __srvCtx.table(lpA.compId, f.date) : [];
+    const rH = rowsH.find((x) => x.id === f.home);
+    const rA = rowsA.find((x) => x.id === f.away);
+    if (rH && rH.p >= 2) ctxHomePos = rH.pos;
+    if (rA && rA.p >= 2) ctxAwayPos = rA.pos;
+    ctx.tableStandings = {
+      home: rH ? formatStandingRow(rH, lpH.name) : `${lpH.name} (${lpH.level}) \u2014 \u043D\u0430\u0447\u0430\u043B\u043E \u0441\u0435\u0437\u043E\u043D\u0430`,
+      away: rA ? formatStandingRow(rA, lpA.name) : `${lpA.name} (${lpA.level}) \u2014 \u043D\u0430\u0447\u0430\u043B\u043E \u0441\u0435\u0437\u043E\u043D\u0430`
+    };
+  }
   for (const s of ["home", "away"] as const) {
     const tid = f[s];
     const ntType = __srvCtx.ntTypeOfTid(tid);
@@ -900,6 +933,12 @@ async function buildCtx(f) {
     } else if (__srvCtx.team(tid)?.nationalForeign && __srvCtx.squadOf(tid).length < 15) {
       __srvCtx.ensureForeignNationalTeam(__srvCtx.team(tid).name, f.comp === "national_u21");
     }
+  }
+  ctx.matchBonuses = { home: null, away: null };
+  await __srvCtx.enrichAiClubsLineupsAndTactics(ctx, f);
+  const usedAcrossIntra = new Set<string>();
+  for (const s of ["home", "away"] as const) {
+    const tid = f[s];
     let L = __srvCtx.getLineup(f, tid, s, (intra && s === "away") ? usedAcrossIntra : undefined);
     if (intra && s === "away" && L.starters.length < 11) {
       const homeStartersOnly = new Set<string>(ctx.lineup.home?.starters || []);
@@ -993,12 +1032,6 @@ async function buildCtx(f) {
   ctx.stadiumActivity = buildStadiumMatchImpact(__srvCtx.getStadiumActCtx(), f);
   const miss = (s) => __srvCtx.squadOf(f[s]).filter((p) => !__srvCtx.isAvail(p, f.date, f.comp, f[s])).map((p) => `${p.name} (${__srvCtx.unavailText(p, f.date, f.comp, f[s]) || "\u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D"})`);
   ctx.missing = { home: miss("home"), away: miss("away") };
-  const cH = __srvCtx.getCoachForTeam(f.home), cA = __srvCtx.getCoachForTeam(f.away);
-  const sH = __srvCtx.getStaffForTeam(f.home), sA = __srvCtx.getStaffForTeam(f.away);
-  ctx.coaches = {
-    home: { coach: cH, staff: sH },
-    away: { coach: cA, staff: sA }
-  };
   ctx.teamStats = {
     home: teamStatsSummary(f.home, f.comp, lpH.compId),
     away: teamStatsSummary(f.away, f.comp, lpA.compId)
@@ -1008,34 +1041,6 @@ async function buildCtx(f) {
     away: staffSummary(f.away)
   };
   ctx.staffBans = { home: __srvCtx.bannedStaffText(f.home, f.comp), away: __srvCtx.bannedStaffText(f.away, f.comp) };
-  const comp = f.comp;
-  const isLeagueMatch = __srvCtx.compOf(comp)?.type === "league";
-  const formatStandingRow = (r: any, leagueLabel?: string) =>
-    `${r.pos}-\u0435 \u043C\u0435\u0441\u0442\u043E${leagueLabel ? ` (${leagueLabel})` : ""} (${r.pts} \u043E\u0447\u043A., ${r.p} \u0438\u0433\u0440, ${r.w}\u0412 ${r.d}\u041D ${r.l}\u041F, \u043C\u044F\u0447\u0438 ${r.gf}-${r.ga}, \u0440\u0430\u0437\u043D\u0438\u0446\u0430 ${r.gd >= 0 ? "+" + r.gd : r.gd}, \u0444\u043E\u0440\u043C\u0430: ${r.form || "\u2014"}, \u0437\u043E\u043D\u0430: ${r.zoneLabel || "\u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0430 \u0442\u0430\u0431\u043B\u0438\u0446\u044B"})`;
-  let ctxHomePos: number | null = null;
-  let ctxAwayPos: number | null = null;
-  if (isLeagueMatch) {
-    const rows = __srvCtx.table(comp, f.date);
-    const rH = rows.find((x) => x.id === f.home);
-    const rA = rows.find((x) => x.id === f.away);
-    if (rH && rH.p >= 2) ctxHomePos = rH.pos;
-    if (rA && rA.p >= 2) ctxAwayPos = rA.pos;
-    ctx.tableStandings = {
-      home: rH ? formatStandingRow(rH) : `${lpH.name} \u2014 \u043D\u0430\u0447\u0430\u043B\u043E \u0442\u0443\u0440\u043D\u0438\u0440\u0430`,
-      away: rA ? formatStandingRow(rA) : `${lpA.name} \u2014 \u043D\u0430\u0447\u0430\u043B\u043E \u0442\u0443\u0440\u043D\u0438\u0440\u0430`
-    };
-  } else {
-    const rowsH = lpH.compId ? __srvCtx.table(lpH.compId, f.date) : [];
-    const rowsA = lpA.compId ? __srvCtx.table(lpA.compId, f.date) : [];
-    const rH = rowsH.find((x) => x.id === f.home);
-    const rA = rowsA.find((x) => x.id === f.away);
-    if (rH && rH.p >= 2) ctxHomePos = rH.pos;
-    if (rA && rA.p >= 2) ctxAwayPos = rA.pos;
-    ctx.tableStandings = {
-      home: rH ? formatStandingRow(rH, lpH.name) : `${lpH.name} (${lpH.level}) \u2014 \u043D\u0430\u0447\u0430\u043B\u043E \u0441\u0435\u0437\u043E\u043D\u0430`,
-      away: rA ? formatStandingRow(rA, lpA.name) : `${lpA.name} (${lpA.level}) \u2014 \u043D\u0430\u0447\u0430\u043B\u043E \u0441\u0435\u0437\u043E\u043D\u0430`
-    };
-  }
   const supportsVar = __srvCtx.fixtureSupportsVar(f);
   ctx.supportsVar = supportsVar;
   if (!f.refereeName && __srvCtx.isRefereeManagedComp(f)) {

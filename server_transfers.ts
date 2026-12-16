@@ -226,7 +226,7 @@ async function createForeignOfferWithAI(options: { player: any; club: any; db2?:
   let feeAmount = __srvCtx.estimateForeignFeeMln(player2, offerType, st, clubCtx, buyer);
   let wage = isFnl
     ? `€${Math.round(__srvCtx.clamp(feeAmount * 8 + 4, 2, 12))} тыс./нед.`
-    : `€${Math.round(__srvCtx.clamp(feeAmount * 7.5 + (Number(st?.avgRating || 6.8) >= 7.3 ? 14 : 9), 8, 140))} тыс./нед.`;
+    : `€${Math.round(__srvCtx.clamp(feeAmount * 7.5 + (Number(st?.avgRating || 0) >= 7.3 ? 14 : 9), 8, 140))} тыс./нед.`;
   const seasonStr = __srvCtx.formatSeasonSummaryText(player2, st);
   const triggerHint = options.triggerReason || options.performanceReason || (seasonStr ? `Игровая форма по сезону: ${seasonStr}` : "");
 
@@ -453,7 +453,7 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
     if (!watch.droppedClubs || typeof watch.droppedClubs !== "object") watch.droppedClubs = {};
     const watchers = __srvCtx.normalizeWatchClubs(watch);
 
-    const mRating = didPlay ? Number(r.rating || st.lastMatchRating || 6.5) : 0;
+    const mRating = didPlay ? (r?.rating != null && r?.rating !== "" && Number(r.rating) > 0 ? Number(r.rating) : (st.lastMatchRating > 0 ? st.lastMatchRating : 0)) : 0;
     const goals = didPlay ? Number(r.goals || 0) : 0;
     const assists = didPlay ? Number(r.assists || 0) : 0;
     const isMotm = didPlay && motmId === pid;
@@ -469,11 +469,11 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
       if (pendingOffer.clubMatchIndex === undefined) pendingOffer.clubMatchIndex = Math.max(0, clubDone - 1);
       const elapsedMatches = clubDone - Number(pendingOffer.clubMatchIndex || 0);
       const shouldWithdraw =
-        (didPlay && mRating < 5.9) ||
-        (didPlay && elapsedMatches >= 4 && mRating < 6.4) ||
+        (didPlay && mRating > 0 && mRating < 5.9) ||
+        (didPlay && elapsedMatches >= 4 && mRating > 0 && mRating < 6.4) ||
         elapsedMatches >= 7;
       if (shouldWithdraw) {
-        const withdrawReason = (didPlay && mRating < 5.9)
+        const withdrawReason = (didPlay && mRating > 0 && mRating < 5.9)
           ? `После неудачной игры (оценка ${mRating.toFixed(1)}) клуб «${pendingOffer.buyerClub}» отозвал своё предложение.`
           : elapsedMatches >= 7
             ? `Клуб не дождался ответа за ${elapsedMatches} матчей, и «${pendingOffer.buyerClub}» закрыл сделку.`
@@ -529,12 +529,12 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
     // Накопление интереса зависит от стабильности на дистанции, цены игрока, результативности (2+6 и т.п.) и места клуба в таблице
     let formDelta = 0;
     if (didPlay) {
-      if (mRating >= 8.2 || goals + assists >= 2 || isMotm) formDelta = 11;
-      else if (mRating >= 7.5 || goals + assists >= 1) formDelta = 7;
+      if ((mRating > 0 && mRating >= 8.2) || goals + assists >= 2 || isMotm) formDelta = 11;
+      else if ((mRating > 0 && mRating >= 7.5) || goals + assists >= 1) formDelta = 7;
       else if (mRating >= 7.0) formDelta = 4;
       else if (mRating >= 6.6) formDelta = 1;
-      else if (mRating >= 6.2) formDelta = -4;
-      else formDelta = -10;
+      else if (mRating > 0 && mRating >= 6.2) formDelta = -4;
+      else if (mRating > 0) formDelta = -10;
 
       if (formDelta > 0) {
         if (age <= 22) formDelta += 1;
@@ -542,7 +542,7 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
         if (mvMln >= 10) formDelta += 5;
         else if (mvMln >= 5) formDelta += 3;
         else if (mvMln >= 2.5) formDelta += 2;
-        else if (mvMln > 0 && mvMln < 1.2 && gaSeason < 4 && st.avgRating < 7.2) {
+        else if (mvMln > 0 && mvMln < 1.2 && gaSeason < 4 && (st.avgRating || 0) > 0 && st.avgRating < 7.2) {
           formDelta = Math.max(1, Math.floor(formDelta * 0.6));
         }
         // Позиция клуба в таблице (топ-6 получает больше внимания, низ таблицы — только за реальный прорыв)
@@ -577,14 +577,14 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
 
       if (isBenchWatch) {
         wItem.watchedMatches = Number(wItem.watchedMatches || 0) + 1;
-        wItem.consecutivePoor = (didPlay && mRating < 6.0) ? Number(wItem.consecutivePoor || 0) + 1 : 0;
-        const wDelta = (didPlay && mRating >= 6.8) ? 7 : (!didPlay ? 6 : (mRating < 6.0 ? -12 : 2));
+        wItem.consecutivePoor = (didPlay && mRating > 0 && mRating < 6.0) ? Number(wItem.consecutivePoor || 0) + 1 : 0;
+        const wDelta = (didPlay && mRating >= 6.8) ? 7 : (!didPlay ? 6 : (mRating > 0 && mRating < 6.0 ? -12 : 2));
         wItem.heat = Math.max(0, Math.min(100, Math.round((wItem.heat || 30) + wDelta)));
       } else if (isWildcardWatch) {
         wItem.watchedMatches = Number(wItem.watchedMatches || 0) + 1;
-        wItem.consecutivePoor = (didPlay && mRating < 5.9) ? Number(wItem.consecutivePoor || 0) + 1 : 0;
+        wItem.consecutivePoor = (didPlay && mRating > 0 && mRating < 5.9) ? Number(wItem.consecutivePoor || 0) + 1 : 0;
         const wDelta = didPlay
-          ? (mRating >= 7.2 ? 8 : mRating >= 6.55 ? 5 : mRating < 5.8 ? -10 : 1)
+          ? (mRating >= 7.2 ? 8 : mRating >= 6.55 ? 5 : (mRating > 0 && mRating < 5.8) ? -10 : 1)
           : (clubDone >= 8 ? 3 : -2);
         wItem.heat = Math.max(0, Math.min(100, Math.round((wItem.heat || 34) + wDelta)));
       } else {
@@ -2736,7 +2736,7 @@ function enrichClubWatchlist(teamId: string) {
           : (mObj ? __srvCtx.computeMatchRatings(mObj, f, __srvCtx.tn(f.home), __srvCtx.tn(f.away)) : []);
         for (const r of ratingsArr) {
           const rPid = r?.playerId || r?.id;
-          if (rPid && Number.isFinite(Number(r.rating))) fRatingsByPid.set(rPid, Number(r.rating));
+          if (rPid && r.rating != null && r.rating !== "" && Number.isFinite(Number(r.rating)) && Number(r.rating) > 0) fRatingsByPid.set(rPid, Number(r.rating));
         }
         return fRatingsByPid;
       };
